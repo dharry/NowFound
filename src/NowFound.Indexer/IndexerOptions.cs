@@ -108,7 +108,7 @@ public sealed record IndexerOptions(
 
         Notes:
           - Specify the same main.db that the Web console uses with --main-db.
-          - Do not run multiple {programName} processes against the same files.db at once.
+          - Only one {programName} runs against the same files.db at a time; a second one exits with code 4.
           - Ctrl+C interrupts safely (results gathered so far are kept).
           - Warnings and errors are written to the logs directory next to the executable.
 
@@ -117,6 +117,7 @@ public sealed record IndexerOptions(
           1  Invalid arguments, or main.db not found
           2  Interrupted by Ctrl+C
           3  Terminated by an unexpected error
+          4  Another instance is already running for the same files.db (nothing was changed)
         """;
 
     private static (string Name, string? Value) SplitInlineValue(string arg)

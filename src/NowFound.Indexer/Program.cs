@@ -48,6 +48,30 @@ using var nlogFactory = new NLog.LogFactory { Configuration = nlogConfig };
 using var loggerFactory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Information).AddProvider(new NLogLoggerProvider(new NLogProviderOptions(), nlogFactory)));
 var logger = loggerFactory.CreateLogger("Indexer");
 
+// 同じ files.db に対する同時実行を防ぐ（毎時と毎日のタスクが重なった場合など）。後から起動した方は何もせずに終了する。
+IndexerLock? indexerLock;
+try
+{
+    indexerLock = IndexerLock.TryAcquire(options.FilesDb);
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+{
+    logger.LogError(ex, "Could not create the lock file next to files.db");
+    Console.Error.WriteLine($"Error: could not create the lock file next to files.db: {ex.Message}");
+    nlogFactory.Shutdown();
+    return 3;
+}
+
+if (indexerLock is null)
+{
+    logger.LogWarning("Another indexer is already running for {FilesDb}; exiting without changes.", options.FilesDb);
+    Console.Error.WriteLine($"Another {programName} is already running for this files.db ({IndexerLock.LockFilePathFor(options.FilesDb)}). Exiting.");
+    nlogFactory.Shutdown();
+    return 4;
+}
+
+using var heldLock = indexerLock;
+
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
