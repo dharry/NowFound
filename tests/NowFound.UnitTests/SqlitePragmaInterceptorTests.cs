@@ -19,4 +19,54 @@ public class SqlitePragmaInterceptorTests
         Assert.Equal("wal", journal.Single());
         Assert.Equal(5000, timeout.Single());
     }
+
+    private static async Task<long> MmapSizeAsync(DbContext db) =>
+        (await db.Database.SqlQueryRaw<long>("PRAGMA mmap_size").ToListAsync(TestContext.Current.CancellationToken)).Single();
+
+    private static async Task<long> MmapSizeWithInterceptorAsync(SqlitePragmaInterceptor interceptor)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nowfound-mmap-{Guid.NewGuid():N}.db");
+        try
+        {
+            await using var db = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
+                .UseSqlite($"Data Source={path}")
+                .AddInterceptors(interceptor)
+                .Options);
+            return await MmapSizeAsync(db);
+        }
+        finally
+        {
+            SqliteTestCleanup.DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public async Task MmapSize_IsSetWhenSpecified()
+    {
+        Assert.Equal(1024 * 1024, await MmapSizeWithInterceptorAsync(new SqlitePragmaInterceptor(1024 * 1024)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task MmapSize_ZeroOrNegative_IsNotSet(long requested)
+    {
+        var interceptor = new SqlitePragmaInterceptor(requested);
+
+        Assert.Equal(0, interceptor.MmapSizeBytes);
+        Assert.Equal(0, await MmapSizeWithInterceptorAsync(interceptor));
+    }
+
+    [Fact]
+    public async Task AddInfrastructure_UsesMmapOnlyForFilesDb()
+    {
+        await using var host = await TestHost.CreateAsync(seed: false);
+        using var scope = host.Services.CreateScope();
+
+        Assert.Equal(
+            NowFound.Infrastructure.DependencyInjection.DefaultFilesDbMmapSizeBytes,
+            await MmapSizeAsync(scope.ServiceProvider.GetRequiredService<FilesDbContext>()));
+        Assert.Equal(0, await MmapSizeAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>()));
+        Assert.Equal(0, await MmapSizeAsync(scope.ServiceProvider.GetRequiredService<OperationLogDbContext>()));
+    }
 }

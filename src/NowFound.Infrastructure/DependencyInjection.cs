@@ -19,18 +19,25 @@ namespace NowFound.Infrastructure;
 
 public static class DependencyInjection
 {
+    /// <summary>Web が files.db を読むときの mmap_size の既定値（256 MB）。</summary>
+    public const long DefaultFilesDbMmapSizeBytes = 256L * 1024 * 1024;
+
+    /// <param name="filesDbMmapSizeBytes">files.db の接続に設定する mmap_size（バイト）。0 で無効。</param>
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services, string mainDbConnectionString, string filesDbConnectionString = "Data Source=files.db",
-        string operationLogDbConnectionString = "Data Source=ope.db")
+        string operationLogDbConnectionString = "Data Source=ope.db", long filesDbMmapSizeBytes = DefaultFilesDbMmapSizeBytes)
     {
         services.AddSingleton<SqlitePragmaInterceptor>();
+
+        // files.db は件数が多く読み取り中心のため、mmap で読む（main.db / ope.db は小さいので不要）。
+        var filesDbInterceptor = new SqlitePragmaInterceptor(filesDbMmapSizeBytes);
         services.AddDbContext<AppDbContext>((sp, options) => options
             .UseSqlite(mainDbConnectionString)
             .AddInterceptors(sp.GetRequiredService<SqlitePragmaInterceptor>()));
 
         services.AddDbContext<FilesDbContext>((sp, options) => options
             .UseSqlite(filesDbConnectionString)
-            .AddInterceptors(sp.GetRequiredService<SqlitePragmaInterceptor>()));
+            .AddInterceptors(filesDbInterceptor));
 
         services.AddDbContext<OperationLogDbContext>((sp, options) => options
             .UseSqlite(operationLogDbConnectionString)

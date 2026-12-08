@@ -39,10 +39,17 @@ if (builder.Configuration.GetValue(WebLogging.ConfigurationKey, true))
 string ResolveDb(string name, string fallback) =>
     SqliteDataSource.Resolve(builder.Configuration.GetConnectionString(name) ?? fallback, builder.Environment.ContentRootPath);
 
+// files.db を読むときの mmap_size（MB）。0 で無効。範囲外は既定値にする。
+var filesDbMmapSizeMb = builder.Configuration.GetValue("Database:FilesDbMmapSizeMB", DependencyInjection.DefaultFilesDbMmapSizeBytes / (1024 * 1024));
+var filesDbMmapSizeBytes = filesDbMmapSizeMb is >= 0 and <= 4096
+    ? filesDbMmapSizeMb * 1024 * 1024
+    : DependencyInjection.DefaultFilesDbMmapSizeBytes;
+
 builder.Services.AddInfrastructure(
     ResolveDb("MainDb", "Data Source=main.db"),
     ResolveDb("FilesDb", "Data Source=files.db"),
-    ResolveDb("OperationLogDb", "Data Source=ope.db"));
+    ResolveDb("OperationLogDb", "Data Source=ope.db"),
+    filesDbMmapSizeBytes);
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<RequestLogger>();

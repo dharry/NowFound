@@ -84,6 +84,22 @@ try
     logger.LogInformation(
         "Done: added {Added} / updated {Updated} / removed {Removed} / unchanged {Unchanged}",
         result.Added, result.Updated, result.Removed, result.Unchanged);
+
+    // 検索用の統計情報の更新と WAL の切り詰め。失敗しても収集結果は保存済みなので、警告にとどめて正常終了する。
+    try
+    {
+        var maintenance = await FilesDbMaintenance.RunAsync(filesDb, cts.Token);
+        if (!maintenance.CheckpointCompleted)
+        {
+            logger.LogInformation("The WAL file could not be fully truncated because files.db was being read; it will be applied later.");
+        }
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        logger.LogWarning(ex, "Maintenance of files.db (ANALYZE / WAL checkpoint) failed");
+        Console.Error.WriteLine($"Warning: maintenance of files.db failed: {ex.Message}");
+    }
+
     return 0;
 }
 catch (OperationCanceledException)
