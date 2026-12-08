@@ -90,7 +90,16 @@ await using var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDb
 
 try
 {
-    await filesDb.Database.MigrateAsync(cts.Token);
+    // フル再作成は最新のスキーマで作り直した DB に置き換えるため、既存の files.db へは適用しない（新規のときだけ作る）。
+    // 差分実行は既存の files.db に未適用のマイグレーションを適用する（Web は既存の files.db には適用しない）。
+    if (options.Full)
+    {
+        await FilesDbSchema.CreateIfNewAsync(filesDb, cts.Token);
+    }
+    else
+    {
+        await filesDb.Database.MigrateAsync(cts.Token);
+    }
     var targets = await IndexSynchronizer.LoadTargetsAsync(mainDb, cts.Token);
     logger.LogInformation("Indexer started ({Mode}, parallel {Parallelism})", options.Full ? "full" : "fast", options.Parallelism);
     Console.WriteLine($"Target folders: {targets.Count} ({(options.Full ? "full mode" : "fast mode")}, parallel {options.Parallelism})");

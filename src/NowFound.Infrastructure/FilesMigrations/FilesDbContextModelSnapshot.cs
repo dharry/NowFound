@@ -15,7 +15,7 @@ namespace NowFound.Infrastructure.FilesMigrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.12");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.14");
 
             modelBuilder.Entity("NowFound.Domain.Entities.DirectoryEntry", b =>
                 {
@@ -75,6 +75,8 @@ namespace NowFound.Infrastructure.FilesMigrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("Extension");
 
                     b.HasIndex("ModifiedAt");
@@ -82,6 +84,8 @@ namespace NowFound.Infrastructure.FilesMigrations
                     b.HasIndex("OwnerId");
 
                     b.HasIndex("SearchFolderId");
+
+                    b.HasIndex("Size");
 
                     b.HasIndex("DirectoryId", "Name")
                         .IsUnique();

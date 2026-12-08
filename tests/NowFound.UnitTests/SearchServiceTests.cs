@@ -611,17 +611,178 @@ public sealed class SearchServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task FtsDriver_NotUsedForOrConditions()
+    public async Task UnionDriver_UsedForOrOfFtsAndExtensionConditions()
     {
         var ct = TestContext.Current.CancellationToken;
         var (search, filesDb, capture) = CapturingService(countLimit: 100);
         await using var _ = filesDb;
 
         var page = await search.SearchAsync(new SearchRequest(
-            _adminId, true, [C(SearchField.FileName, "rep"), C(SearchField.Extension, "docx")], SearchOperator.Or, null, null, 1), ct);
+            _adminId, true, [C(SearchField.FileName, "rep"), C(SearchField.Extension, "docx, .TXT")], SearchOperator.Or, null, null, 1), ct);
 
-        Assert.Equal(["report-2026.xlsx", "reports", "secret-report.txt", "summary.docx"], page.Items.Select(i => i.Name).Order().ToList());
+        Assert.Equal(
+            ["a.txt", "memo.txt", "report-2026.xlsx", "reports", "secret-report.txt", "summary.docx"],
+            page.Items.Select(i => i.Name).Order().ToList());
+        var driven = capture.Commands.Where(c => c.Contains("LIMIT 9223372036854775807", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, driven.Count); // 件数とページ
+        Assert.All(driven, sql => Assert.Contains("UNION", sql));
+    }
+
+    [Theory]
+    [InlineData(SearchField.ModifiedDate)]
+    [InlineData(SearchField.FolderName)]
+    [InlineData(SearchField.FileName)] // 3 文字未満（LIKE）は Id 順に流せない
+    public async Task UnionDriver_NotUsedWhenAnyOrConditionCannotStream(SearchField other)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 100);
+        await using var _ = filesDb;
+        var condition = other switch
+        {
+            SearchField.ModifiedDate => C(other, from: new DateTime(2026, 3, 1), to: new DateTime(2026, 3, 1)),
+            SearchField.FolderName => C(other, "old"),
+            _ => C(other, "me"),
+        };
+
+        var page = await search.SearchAsync(new SearchRequest(
+            _adminId, true, [C(SearchField.FileName, "summary"), condition], SearchOperator.Or, null, null, 1), ct);
+
+        var expected = other == SearchField.FolderName ? new[] { "a.txt", "summary.docx" } : ["memo.txt", "summary.docx"];
+        Assert.Equal(expected, page.Items.Select(i => i.Name).Order());
         Assert.DoesNotContain(capture.Commands, c => c.Contains("LIMIT 9223372036854775807", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UnionDriver_ExtensionDotMatchesEntriesWithoutExtension()
+    {
+        var names = await NamesAsync(
+            _adminId, true, SearchOperator.Or, null, null, C(SearchField.FileName, "memo"), C(SearchField.Extension, "."));
+
+        // "." は拡張子のないエントリ（ここではフォルダ）に一致する。AND/OR の式で判定したときと同じ。
+        Assert.Equal(["memo.txt", "old", "reports"], names);
+    }
+
+    [Fact]
+    public async Task UnionDriver_RespectsPermissionsAndFolderScope()
+    {
+        SearchCondition[] conditions = [C(SearchField.FileName, "report"), C(SearchField.Extension, "txt")];
+
+        Assert.Equal(
+            ["a.txt", "memo.txt", "report-2026.xlsx", "reports"],
+            await NamesAsync(_memberId, false, SearchOperator.Or, null, null, conditions));
+        Assert.Equal(["a.txt"], await NamesAsync(_adminId, true, SearchOperator.Or, _folderId, P(Root, "reports", "old"), conditions));
+    }
+
+    [Fact]
+    public async Task Owner_PartialMatch_LooksUpOwnersBeforeFiles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 100);
+        await using var _ = filesDb;
+
+        var page = await search.SearchAsync(
+            new SearchRequest(_adminId, true, [C(SearchField.Owner, "LIC")], SearchOperator.And, null, null, 1), ct);
+
+        // オーナーのない（null）エントリは一致しない。名前は Owners 表で絞ってから OwnerId で引く（Files と結合しない）。
+        Assert.Equal(["report-2026.xlsx", "summary.docx"], page.Items.Select(i => i.Name).Order());
+        var count = capture.Commands.First(c => c.Contains("COUNT(*)", StringComparison.Ordinal));
+        Assert.Contains("\"OwnerId\" IN (", count);
+        Assert.DoesNotContain("JOIN", count);
+        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.Owner, "%")));
+    }
+
+    [Fact]
+    public async Task FolderName_ShortTerm_MatchesThroughDirectoriesWithoutJoin()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 100);
+        await using var _ = filesDb;
+
+        foreach (var field in new[] { SearchField.FolderName, SearchField.All })
+        {
+            capture.Commands.Clear();
+            var page = await search.SearchAsync(
+                new SearchRequest(_adminId, true, [C(field, "ld")], SearchOperator.And, null, null, 1), ct);
+
+            // フォルダパスに "ld" を含むエントリ（一時フォルダのパスに含まれても成り立つよう、期待値もパスから求める）。
+            var rows = await filesDb.Rows().ToListAsync(ct);
+            var expected = rows
+                .Where(r => r.FolderPath.Contains("ld", StringComparison.OrdinalIgnoreCase)
+                    || (field == SearchField.All && r.Name.Contains("ld", StringComparison.OrdinalIgnoreCase)))
+                .Select(r => r.Name).Order().ToList();
+            Assert.Contains("a.txt", expected);
+            Assert.Equal(expected, page.Items.Select(i => i.Name).Order().ToList());
+            var count = capture.Commands.First(c => c.Contains("COUNT(*)", StringComparison.Ordinal));
+            Assert.Contains("\"DirectoryId\" IN (", count);
+            Assert.DoesNotContain("JOIN", count);
+        }
+    }
+
+    [Fact]
+    public async Task FolderName_Capped_ReturnsEntriesInFolderOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
+        await users.SetPageSizeAsync(_adminId, 1, ct);
+        var search = CappedService(2);
+        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        var inFolderOrder = await filesDb.Files.AsNoTracking()
+            .Where(f => f.Directory!.Path.Contains("reports"))
+            .OrderBy(f => f.DirectoryId).ThenBy(f => f.Name)
+            .Select(f => f.Name)
+            .ToListAsync(ct);
+
+        var names = new List<string>();
+        for (var p = 1; p <= 2; p++)
+        {
+            var page = await search.SearchAsync(
+                new SearchRequest(_adminId, true, [C(SearchField.FolderName, "reports")], SearchOperator.And, null, null, p), ct);
+            Assert.True(page.IsUnsorted);
+            names.AddRange(page.Items.Select(i => i.Name));
+        }
+
+        // 上限 2 件まで、フォルダ（DirectoryId）・名前の順。
+        Assert.Equal(3, inFolderOrder.Count);
+        Assert.Equal(inFolderOrder.Take(2), names);
+    }
+
+    [Fact]
+    public async Task FolderFilter_UsesSearchFolderIndexOnlyWhenNothingElseNarrows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 100);
+        await using var _ = filesDb;
+
+        await search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1), ct);
+        var browse = capture.Commands.ToList();
+        capture.Commands.Clear();
+        var narrowed = await search.SearchAsync(
+            new SearchRequest(_adminId, true, [C(SearchField.Extension, "txt")], SearchOperator.And, _folderId, null, 1), ct);
+
+        // 条件がなければ SearchFolderId の索引で引き、条件があれば「+ 0」でこの索引を使わせない（結果は同じ条件で絞る）。
+        Assert.All(browse, sql => Assert.DoesNotContain("\"SearchFolderId\" + 0", sql));
+        Assert.All(capture.Commands, sql =>
+        {
+            Assert.Contains("\"SearchFolderId\" + 0 IN (", sql);
+            Assert.Contains("\"SearchFolderId\" + 0 = ", sql);
+        });
+        Assert.Equal(["a.txt", "memo.txt"], narrowed.Items.Select(i => i.Name).Order());
+    }
+
+    [Fact]
+    public async Task NotCapped_SortedPage_JoinsOnlyMatchingIds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 100);
+        await using var _ = filesDb;
+
+        var page = await search.SearchAsync(new SearchRequest(
+            _adminId, true, [C(SearchField.Extension, "txt")], SearchOperator.And, null, null, 1, SearchSortKey.Size, Descending: true), ct);
+
+        Assert.False(page.IsUnsorted);
+        Assert.Equal(["secret-report.txt", "memo.txt", "a.txt"], page.Items.Select(i => i.Name));
+        var pageSql = capture.Commands.Single(c => c.Contains("ORDER BY", StringComparison.Ordinal));
+        Assert.Contains("\"Id\" IN (", pageSql);
     }
 
     [Fact]

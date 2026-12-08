@@ -57,6 +57,10 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
             e.HasIndex(x => x.SearchFolderId);
             e.HasIndex(x => x.Extension);
             e.HasIndex(x => x.ModifiedAt);
+
+            // 作成日時・サイズの条件で、ヒットが少ないときに全件を読まないための索引（数千万件規模で数秒 → 数 ms）。
+            e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => x.Size);
         });
 
         builder.Entity<IndexFolderState>(e =>

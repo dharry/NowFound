@@ -155,8 +155,9 @@ try
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.MigrateAsync();
 
-        // files.db のスキーマのみ用意する（中身は Indexer が作る）。
-        await scope.ServiceProvider.GetRequiredService<FilesDbContext>().Database.MigrateAsync();
+        // files.db のスキーマのみ用意する（中身は Indexer が作る）。既存の files.db へのマイグレーションは
+        // 件数次第で分単位かかるため Indexer に任せ、ここでは新規のときだけ作る。
+        await FilesDbSchema.CreateIfNewAsync(scope.ServiceProvider.GetRequiredService<FilesDbContext>());
 
         await scope.ServiceProvider.GetRequiredService<OperationLogDbContext>().Database.MigrateAsync();
 

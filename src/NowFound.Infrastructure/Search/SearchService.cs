@@ -70,7 +70,14 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         var folders = allowed.ToDictionary(a => a.Id);
         var allowedIds = allowed.Select(a => a.Id).ToList();
 
-        IQueryable<FileEntry> query = filesDb.Files.AsNoTracking().Where(f => allowedIds.Contains(f.SearchFolderId));
+        // 検索対象フォルダの絞り込み（権限・フォルダ指定）は 1 フォルダが数百万件に及び、索引で引いても絞り込めない。
+        // ほかに条件があるときに SearchFolderId の索引を使うと、日時・サイズなどのより絞り込める索引が使われず、
+        // 数千万件では数秒かかる。そのため「+ 0」で式にして、この列の索引を使わせない（条件の判定は同じ）。
+        // 条件がないとき（フォルダの閲覧）は、この索引で引くのがいちばん速いため、そのまま使う。
+        var narrowedElsewhere = request.Conditions.Any(c => !c.IsEmpty) || !string.IsNullOrEmpty(request.FolderPath);
+        IQueryable<FileEntry> query = narrowedElsewhere
+            ? filesDb.Files.AsNoTracking().Where(f => allowedIds.Contains(f.SearchFolderId + 0))
+            : filesDb.Files.AsNoTracking().Where(f => allowedIds.Contains(f.SearchFolderId));
 
         if (request.FolderId is { } folderId)
         {
@@ -80,7 +87,9 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
                 return (null, folders);
             }
 
-            query = query.Where(f => f.SearchFolderId == folderId);
+            query = narrowedElsewhere
+                ? query.Where(f => f.SearchFolderId + 0 == folderId)
+                : query.Where(f => f.SearchFolderId == folderId);
             if (!string.IsNullOrEmpty(request.FolderPath))
             {
                 if (!IsUnderRoot(root, request.FolderPath))
@@ -126,19 +135,24 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         // AND で結ぶ条件のうち 1 つを、FTS の一致 Id を Id 順に流す「起点」にできれば、そこから Files を引く結合にする。
         // IN (SELECT rowid FROM FilesFts ...) は一致をすべて集めてから Files を引くため、一致が数十万件あると
         // 件数の上限（CountLimit）や 1 ページ分に達しても止まれない。起点から順に引けば、上限に達したところで止まる。
-        var (driver, others) = SelectDriver(request.Conditions, request.Operator);
+        var (drivers, others) = SelectDrivers(request.Conditions, request.Operator);
         var predicate = BuildPredicate(others, request.Operator, request.TimeZone);
         if (predicate is not null)
         {
             query = query.Where(predicate);
         }
 
-        if (driver is null)
+        if (drivers.Count == 0)
         {
-            return (new PreparedQuery(query, query.OrderBy(f => f.Id)), folders);
+            // フォルダ名（FTS）で絞るときは、一致したフォルダの中身を (DirectoryId, Name) の索引の順に流せる。
+            // Id 順に並べると、一致した全フォルダの中身を集めて並べ替えることになる（数千万件で 1 秒近く）。
+            var inStorageOrder = OrdersByFolder(request.Conditions, request.Operator)
+                ? query.OrderBy(f => f.DirectoryId).ThenBy(f => f.Name)
+                : query.OrderBy(f => f.Id);
+            return (new PreparedQuery(query, inStorageOrder), folders);
         }
 
-        var driverIds = DriverIds(driver);
+        var driverIds = DriverIds(drivers);
         var driven = from m in driverIds join f in query on m.Value equals f.Id select f;
 
         // 格納順は起点の Id（結合の外側の列そのもの）で並べる。f.Id や式で並べると、SQLite は起点の順序を使えず全件を並べ替える。
@@ -147,28 +161,43 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     }
 
     /// <summary>
-    /// 起点にする条件を選ぶ。AND で結ぶ（または条件が 1 つの）とき、FTS を使う「ファイル名」「すべて」（3 文字以上）の最初の 1 つ。
+    /// 起点にする条件を選ぶ。
+    /// <list type="bullet">
+    ///   <item>AND で結ぶ（または条件が 1 つの）とき: FTS を使う「ファイル名」「すべて」（3 文字以上）の最初の 1 つ。</item>
+    ///   <item>OR で結ぶとき: すべての条件が Id 順に流せる（FTS の「ファイル名」「すべて」、拡張子）なら、すべて。
+    ///   UNION で 1 つの起点にまとめる。1 つでも流せない条件があれば起点にしない（OR の式のまま）。</item>
+    /// </list>
     /// フォルダ名だけの条件は起点にしない（一致フォルダの全ファイルを Id 順に並べ直す必要があり、今の IN のほうが速い）。
     /// </summary>
-    private static (SearchCondition? Driver, IReadOnlyList<SearchCondition> Others) SelectDriver(
+    private static (IReadOnlyList<SearchCondition> Drivers, IReadOnlyList<SearchCondition> Others) SelectDrivers(
         IReadOnlyList<SearchCondition> conditions, SearchOperator op)
     {
         var active = conditions.Where(c => !c.IsEmpty).ToList();
         if (op != SearchOperator.And && active.Count > 1)
         {
-            return (null, conditions);
+            return active.All(IsStreamable) ? (active, []) : ([], conditions);
         }
 
-        var driver = active.FirstOrDefault(c =>
-            c.Field is SearchField.FileName or SearchField.All && c.Text!.Trim().Length >= MinFtsLength);
-        return driver is null ? (null, conditions) : (driver, [.. active.Where(c => !ReferenceEquals(c, driver))]);
+        var driver = active.FirstOrDefault(IsFts);
+        return driver is null ? ([], conditions) : ([driver], [.. active.Where(c => !ReferenceEquals(c, driver))]);
     }
 
-    /// <summary>
-    /// 起点の条件に一致する Files.Id を Id 順に返すサブクエリ。
-    /// 「すべて」は 3 つ（ファイル名・フォルダ名・拡張子）を Id 順の UNION にし、SQLite のマージ（一時表なしの重複除去）で流す。
-    /// LIMIT を付けているのは、サブクエリの ORDER BY を SQLite に省かせないため（省かれると全件を一時表に集めてしまう）。
-    /// </summary>
+    /// <summary>FTS で引ける「ファイル名」「すべて」（3 文字以上）。</summary>
+    private static bool IsFts(SearchCondition c) =>
+        c.Field is SearchField.FileName or SearchField.All && c.Text!.Trim().Length >= MinFtsLength;
+
+    /// <summary>一致する Files.Id を Id 順に流せる条件（FTS か、拡張子の等号）。</summary>
+    private static bool IsStreamable(SearchCondition c) =>
+        IsFts(c) || (c.Field == SearchField.Extension && Extensions(c.Text!).Count > 0);
+
+    /// <summary>格納順を (DirectoryId, Name) にする（AND で結ぶ条件に、FTS を使うフォルダ名がある）。</summary>
+    private static bool OrdersByFolder(IReadOnlyList<SearchCondition> conditions, SearchOperator op)
+    {
+        var active = conditions.Where(c => !c.IsEmpty).ToList();
+        return (op == SearchOperator.And || active.Count == 1)
+            && active.Any(c => c.Field == SearchField.FolderName && c.Text!.Trim().Length >= MinFtsLength);
+    }
+
     /// <summary>起点のサブクエリの 1 行（Files.Id）。</summary>
     /// <remarks>
     /// SqlQuery&lt;long&gt; だと EF Core が列を CAST(Value AS INTEGER) で包み、並べ替えにも CAST が付いて
@@ -179,34 +208,66 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         public long Value { get; init; }
     }
 
-    private IQueryable<DriverRow> DriverIds(SearchCondition condition)
+    /// <summary>
+    /// 起点の条件に一致する Files.Id を Id 順に返すサブクエリ。
+    /// 各条件の一致（「すべて」はファイル名・フォルダ名・拡張子の 3 つ）を Id 順の UNION にし、
+    /// SQLite のマージ（一時表なしの重複除去）で流す。
+    /// LIMIT を付けているのは、サブクエリの ORDER BY を SQLite に省かせないため（省かれると全件を一時表に集めてしまう）。
+    /// </summary>
+    private IQueryable<DriverRow> DriverIds(IReadOnlyList<SearchCondition> conditions)
     {
-        var text = condition.Text!.Trim();
-        var phrase = ToPhrase(text);
-        if (condition.Field == SearchField.FileName)
+        var args = new List<object?>();
+        string Arg(object value)
         {
-            return filesDb.Database.SqlQuery<DriverRow>($"""
-                SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase} ORDER BY rowid LIMIT 9223372036854775807
-                """);
+            args.Add(value);
+            return "{" + (args.Count - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}";
         }
 
-        var ext = text.TrimStart('.').ToLowerInvariant();
-        return string.IsNullOrEmpty(ext)
-            ? filesDb.Database.SqlQuery<DriverRow>($"""
-                SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase}
-                UNION
-                SELECT Id AS Value FROM Files WHERE DirectoryId IN (SELECT rowid FROM DirectoriesFts WHERE DirectoriesFts MATCH {phrase})
-                ORDER BY 1 LIMIT 9223372036854775807
-                """)
-            : filesDb.Database.SqlQuery<DriverRow>($"""
-                SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase}
-                UNION
-                SELECT Id AS Value FROM Files WHERE DirectoryId IN (SELECT rowid FROM DirectoriesFts WHERE DirectoriesFts MATCH {phrase})
-                UNION
-                SELECT Id AS Value FROM Files WHERE Extension = {ext}
-                ORDER BY 1 LIMIT 9223372036854775807
-                """);
+        var branches = new List<string>();
+        foreach (var condition in conditions)
+        {
+            var text = condition.Text!.Trim();
+            switch (condition.Field)
+            {
+                case SearchField.Extension:
+                    // 拡張子ごとに分けると、各分岐が IX_Files_Extension から Id 順に流れる（IN にすると Id 順でなくなる）。
+                    branches.AddRange(Extensions(text).Select(e => $"SELECT Id AS Value FROM Files WHERE Extension = {Arg(e)}"));
+                    break;
+
+                case SearchField.FileName:
+                    branches.Add($"SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {Arg(ToPhrase(text))}");
+                    break;
+
+                default:
+                {
+                    var phrase = Arg(ToPhrase(text));
+                    branches.Add($"SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase}");
+                    branches.Add(
+                        "SELECT Id AS Value FROM Files WHERE DirectoryId IN "
+                        + $"(SELECT rowid FROM DirectoriesFts WHERE DirectoriesFts MATCH {phrase})");
+                    var ext = text.TrimStart('.').ToLowerInvariant();
+                    if (!string.IsNullOrEmpty(ext))
+                    {
+                        branches.Add($"SELECT Id AS Value FROM Files WHERE Extension = {Arg(ext)}");
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        var sql = string.Join("\nUNION\n", branches) + "\nORDER BY 1 LIMIT 9223372036854775807";
+        return filesDb.Database.SqlQuery<DriverRow>(FormattableStringFactory.Create(sql, [.. args]));
     }
+
+    /// <summary>
+    /// 拡張子の条件の値（カンマ・空白・セミコロン区切り。先頭のドットを除き小文字にする）。
+    /// "." だけの値は空文字になり、拡張子のないファイルに一致する。
+    /// </summary>
+    private static List<string> Extensions(string text) =>
+        [.. text.Split([',', ' ', ';', '　'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(e => e.TrimStart('.').ToLowerInvariant())
+            .Distinct()];
 
     private sealed record ResultRow(
         int SearchFolderId, string FolderPath, string Name, bool IsDirectory, long? Size, string Extension,
@@ -255,7 +316,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
 
         // あいまいな検索（上限超え）は、全ヒットをフォルダと結合して並べ替えると重いため、
         // 指定の並べ替えをせず主キー（rowid）順に先頭から返す。主キー順は走査順なので、フォルダごとにまとまって並ぶ。
-        var ordered = capped ? prepared.InStorageOrder : Order(query, request.SortKey, request.Descending);
+        var ordered = capped ? prepared.InStorageOrder : Order(MatchingById(query), request.SortKey, request.Descending);
         var rows = await ToRows(ordered
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize))
@@ -279,6 +340,18 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         {
             yield return ToItem(row, folders);
         }
+    }
+
+    /// <summary>
+    /// 一致するエントリを、Id の集合（IN サブクエリ）を通して引き直す。件数が上限以内と分かっているページの取得で使う。
+    /// 条件のまま Directories と結合して並べ替えると、SQLite が並べ替えを省こうとして「フォルダをパス順に全件たどり、
+    /// 各フォルダの中身を調べる」計画を選ぶことがあり、一致が少なくても全件を読む（数千万件で数秒）。
+    /// 先に一致する Id を集めさせると、条件の索引で引いてから、その分だけを結合して並べ替える。
+    /// </summary>
+    private IQueryable<FileEntry> MatchingById(IQueryable<FileEntry> query)
+    {
+        var ids = query.Select(f => f.Id);
+        return filesDb.Files.AsNoTracking().Where(f => ids.Contains(f.Id));
     }
 
     /// <summary>指定キーで並べ替える。同順位はフォルダパス・名前順（インデックス適用可能なカラム別ソート）で安定させる。</summary>
@@ -357,10 +430,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         {
             case SearchField.Extension:
             {
-                var extensions = c.Text!
-                    .Split([',', ' ', ';', '　'], StringSplitOptions.RemoveEmptyEntries)
-                    .Select(e => e.TrimStart('.').ToLowerInvariant())
-                    .ToList();
+                var extensions = Extensions(c.Text!);
                 return f => extensions.Contains(f.Extension);
             }
 
@@ -380,7 +450,12 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
                 return SizeCondition(c.SizeComparison, c.SizeBytes!.Value);
 
             case SearchField.Owner:
-                return LikeCondition(f => f.Owner!.Name, c.Text!.Trim());
+            {
+                // オーナー名は Owners 表（数百件）で先に絞り、OwnerId の索引で引く。
+                // Files と結合して名前を比べると、一致するオーナーが少ないときに全件を読む（数千万件で数秒）。
+                var ownerIds = filesDb.Owners.Where(LikeCondition<OwnerEntry>(o => o.Name, c.Text!.Trim())).Select(o => o.Id);
+                return f => f.OwnerId != null && ownerIds.Contains(f.OwnerId.Value);
+            }
 
             case SearchField.FileName:
                 return NameCondition(c.Text!.Trim());
@@ -466,7 +541,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             return f => ids.Contains(f.Id);
         }
 
-        return LikeCondition(f => f.Name, text);
+        return LikeCondition<FileEntry>(f => f.Name, text);
     }
 
     /// <summary>
@@ -483,19 +558,22 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             return f => directoryIds.Contains(f.DirectoryId);
         }
 
-        return LikeCondition(f => f.Directory!.Path, text);
+        // 3 文字未満も、フォルダ表（ファイル数より桁違いに少ない）で先に絞ってから DirectoryId で引く。
+        // Files と結合してパスを比べると、ファイルごとにフォルダを引くことになる。
+        var likeIds = filesDb.Directories.Where(LikeCondition<DirectoryEntry>(d => d.Path, text)).Select(d => d.Id);
+        return f => likeIds.Contains(f.DirectoryId);
     }
 
     /// <summary>FTS5 のフレーズ（ダブルクォートで囲み、中の " は二重にする）。演算子や記号を文字として扱う。</summary>
     private static string ToPhrase(string text) => "\"" + text.Replace("\"", "\"\"") + "\"";
 
-    private static Expression<Func<FileEntry, bool>> LikeCondition(Expression<Func<FileEntry, string>> selector, string text)
+    private static Expression<Func<T, bool>> LikeCondition<T>(Expression<Func<T, string>> selector, string text)
     {
         var pattern = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
         var body = Expression.Call(
             typeof(DbFunctionsExtensions), nameof(DbFunctionsExtensions.Like), Type.EmptyTypes,
             Expression.Constant(EF.Functions), selector.Body, Expression.Constant(pattern), Expression.Constant("\\"));
-        return Expression.Lambda<Func<FileEntry, bool>>(body, selector.Parameters);
+        return Expression.Lambda<Func<T, bool>>(body, selector.Parameters);
     }
 
     private static (DateTime? From, DateTime? To) DateRange(SearchCondition c, TimeZoneInfo? timeZone) =>
