@@ -5,8 +5,10 @@ public sealed record IndexTarget(int SearchFolderId, string Path, bool ExcludeHi
 
 /// <summary>
 /// 1 件のファイル／フォルダ情報（収集結果）。
-/// Owner はスキャナーでは設定しない（取得コストが高いため、必要なエントリだけ後から取得する）。
+/// Owner は取得コストが高いため、既定ではスキャナーで設定せず、必要なエントリだけ後から取得する。
+/// 全件に必要なとき（フル走査）は、スキャナーが並列に取得して <see cref="OwnerResolved"/> を true にする。
 /// </summary>
+/// <param name="OwnerResolved">Owner を取得済みか（取得した結果が不明＝null の場合も true）。</param>
 public sealed record ScannedEntry(
     string Name,
     string FolderPath,
@@ -16,7 +18,8 @@ public sealed record ScannedEntry(
     string Extension,
     string? Owner,
     DateTime ModifiedAt,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    bool OwnerResolved = false);
 
 /// <param name="SkippedDirectories">前回と時刻が同じため読み直しを省いたディレクトリ数。</param>
 public sealed record SyncResult(int Added, int Updated, int Removed, int Unchanged, int SkippedDirectories = 0)

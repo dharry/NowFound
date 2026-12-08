@@ -206,6 +206,106 @@ public sealed class ParallelScanTests : IAsyncLifetime
         Assert.Equal(Snapshot(new FileScanner().Scan(Target("*.tmp"))), await DbSnapshotAsync());
     }
 
+    [Fact]
+    public void Scan_WithoutIncludeOwners_DoesNotFetchOwners()
+    {
+        CreateTree();
+        var scanner = new OwnerCountingScanner(8);
+
+        var entries = scanner.Scan(Target()).ToList();
+
+        Assert.Equal(0, scanner.OwnerCalls);
+        Assert.All(entries, e => Assert.False(e.OwnerResolved));
+        Assert.All(entries, e => Assert.Null(e.Owner));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public void Scan_IncludeOwners_FetchesOwnerOfEveryEntryOnce(int parallelism)
+    {
+        CreateTree();
+        var scanner = new OwnerCountingScanner(parallelism);
+
+        var entries = scanner.Scan(Target(), includeOwners: true).ToList();
+
+        Assert.Equal(entries.Count, scanner.OwnerCalls);
+        Assert.All(entries, e =>
+        {
+            Assert.True(e.OwnerResolved);
+            Assert.Equal("owner:" + e.Name, e.Owner);
+        });
+    }
+
+    [Fact]
+    public void Scan_Parallel_IncludeOwners_FetchesOwnersOnWorkerThreads()
+    {
+        CreateTree();
+        var consumerThread = Environment.CurrentManagedThreadId;
+        var scanner = new OwnerCountingScanner(8);
+
+        _ = scanner.Scan(Target(), includeOwners: true).ToList();
+
+        Assert.DoesNotContain(consumerThread, scanner.OwnerThreads.Keys);
+    }
+
+    [Fact]
+    public async Task Sync_Parallel_FullScanUsesScannerOwners_FastModeFetchesOnlyNewEntries()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        CreateTree();
+        var scanner = new OwnerCountingScanner(4);
+        var synchronizer = new IndexSynchronizer(scanner, batchSize: 50);
+
+        // 初回はフル走査: オーナーはスキャナーで 1 件につき 1 回だけ取得し、同期処理側では取り直さない。
+        var first = await synchronizer.SyncAsync(_db, Target(), ct: ct);
+        Assert.Equal(first.Added, scanner.OwnerCalls);
+        _db.ChangeTracker.Clear();
+        var owners = await _db.Files.Select(f => new { f.Name, Owner = f.Owner!.Name }).ToListAsync(ct);
+        Assert.All(owners, o => Assert.Equal("owner:" + o.Name, o.Owner));
+
+        // 高速モード: 新しいファイル（ルート直下なので親フォルダのエントリは変わらない）の分だけ取得する。
+        var before = scanner.OwnerCalls;
+        Write("added-later.txt");
+        var second = await synchronizer.SyncAsync(_db, Target(), ct: ct);
+
+        Assert.Equal(1, second.Added);
+        Assert.Equal(before + 1, scanner.OwnerCalls);
+        Assert.Equal("owner:added-later.txt", await _db.Files.Where(f => f.Name == "added-later.txt").Select(f => f.Owner!.Name).SingleAsync(ct));
+    }
+
+    [Fact]
+    public async Task Sync_FullScan_UnknownOwnerIsNotFetchedAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        CreateTree();
+        var scanner = new OwnerCountingScanner(4) { ReturnNull = true };
+
+        var result = await new IndexSynchronizer(scanner).SyncAsync(_db, Target(), full: true, ct: ct);
+
+        // オーナー不明（null）も「取得済み」として扱い、同期処理側で再取得しない。
+        Assert.Equal(result.Added, scanner.OwnerCalls);
+        Assert.Equal(0, await _db.Files.CountAsync(f => f.OwnerId != null, ct));
+    }
+
+    private sealed class OwnerCountingScanner(int parallelism) : FileScanner(null, parallelism)
+    {
+        private int _ownerCalls;
+
+        public int OwnerCalls => Volatile.Read(ref _ownerCalls);
+
+        public System.Collections.Concurrent.ConcurrentDictionary<int, bool> OwnerThreads { get; } = new();
+
+        public bool ReturnNull { get; init; }
+
+        public override string? GetOwner(string fullPath, bool isDirectory)
+        {
+            Interlocked.Increment(ref _ownerCalls);
+            OwnerThreads[Environment.CurrentManagedThreadId] = true;
+            return ReturnNull ? null : "owner:" + Path.GetFileName(fullPath);
+        }
+    }
+
     private sealed class FailingScanner(string failingName, string failingPath, int parallelism) : FileScanner(null, parallelism)
     {
         protected override ScannedEntry? CreateEntry(

@@ -185,14 +185,20 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
                 currentFolderFiles = null;
             }
 
-            foreach (var scanned in scanner.Scan(target, cache, (path, ex) =>
-            {
-                failedPaths.Add(path);
-                if (Directory.Exists(path) || directoryIds.ContainsKey(path))
+            // フル走査は全件のオーナーが必要なので、スキャナー側で（並列走査なら並列に）取得させる。
+            // 高速モードは新規・変更分だけを、ここで後から取得する。
+            foreach (var scanned in scanner.Scan(
+                target,
+                cache,
+                (path, ex) =>
                 {
-                    failedDirectories.Add(path);
-                }
-            }))
+                    failedPaths.Add(path);
+                    if (Directory.Exists(path) || directoryIds.ContainsKey(path))
+                    {
+                        failedDirectories.Add(path);
+                    }
+                },
+                includeOwners: fullScan))
             {
                 ct.ThrowIfCancellationRequested();
 
@@ -327,8 +333,9 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         return new DirectoryScanCache(dirEntries, trustedBeforeUtc);
     }
 
+    /// <summary>オーナーを付ける。スキャナーで取得済みならそのまま使う。</summary>
     private ScannedEntry WithOwner(ScannedEntry entry) =>
-        entry with { Owner = scanner.GetOwner(entry.FullPath, entry.IsDirectory) };
+        entry.OwnerResolved ? entry : entry with { Owner = scanner.GetOwner(entry.FullPath, entry.IsDirectory), OwnerResolved = true };
 
     private static bool IsChanged(ExistingFileEntry old, ScannedEntry now) =>
         old.IsDirectory != now.IsDirectory || old.Size != now.Size || old.ModifiedAt != now.ModifiedAt || old.CreatedAt != now.CreatedAt;

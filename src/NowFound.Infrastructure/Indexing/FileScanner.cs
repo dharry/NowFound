@@ -51,7 +51,12 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
     /// 読み取りエラー（IOException / UnauthorizedAccessException）発生時に呼び出されるコールバック。
     /// 並列走査でも列挙を受け取るスレッドで呼ぶ。そのフォルダのエントリを返す前に呼ぶ。
     /// </param>
-    public IEnumerable<ScannedEntry> Scan(IndexTarget target, IScanCache? cache = null, Action<string, Exception>? onError = null)
+    /// <param name="includeOwners">
+    /// true なら各エントリのオーナーも取得する（<see cref="ScannedEntry.OwnerResolved"/> が true になる）。
+    /// オーナーの取得（ファイルごとのアクセス制御情報の読み取り）は走査の中で最も重いため、並列走査ではワーカー側で並列に行う。
+    /// </param>
+    public IEnumerable<ScannedEntry> Scan(
+        IndexTarget target, IScanCache? cache = null, Action<string, Exception>? onError = null, bool includeOwners = false)
     {
         var root = new DirectoryInfo(target.Path);
         if (!root.Exists)
@@ -61,8 +66,8 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
 
         var matcher = new ExcludeMatcher(target.ExcludePatterns);
         var batches = MaxDegreeOfParallelism == 1
-            ? ScanSequential(root, target, matcher, cache)
-            : ScanParallel(root, target, matcher, cache);
+            ? ScanSequential(root, target, matcher, cache, includeOwners)
+            : ScanParallel(root, target, matcher, cache, includeOwners);
 
         foreach (var batch in batches)
         {
@@ -80,7 +85,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
 
     /// <summary>1 スレッドで深さ優先に走査する。</summary>
     private IEnumerable<DirectoryBatch> ScanSequential(
-        DirectoryInfo root, IndexTarget target, ExcludeMatcher matcher, IScanCache? cache)
+        DirectoryInfo root, IndexTarget target, ExcludeMatcher matcher, IScanCache? cache, bool includeOwners)
     {
         var pending = new Stack<DirectoryInfo>();
         pending.Push(root);
@@ -90,7 +95,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
         {
             var dir = pending.Pop();
             subdirectories.Clear();
-            var batch = ScanDirectory(dir, target, matcher, cache, subdirectories);
+            var batch = ScanDirectory(dir, target, matcher, cache, includeOwners, subdirectories);
             foreach (var sub in subdirectories)
             {
                 pending.Push(sub);
@@ -105,7 +110,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
     /// 見つけたサブフォルダを作業キューへ積む。結果キューは上限付きで、受け取り側が遅いとワーカーは待つ（メモリを抑える）。
     /// </summary>
     private IEnumerable<DirectoryBatch> ScanParallel(
-        DirectoryInfo root, IndexTarget target, ExcludeMatcher matcher, IScanCache? cache)
+        DirectoryInfo root, IndexTarget target, ExcludeMatcher matcher, IScanCache? cache, bool includeOwners)
     {
         using var cts = new CancellationTokenSource();
 
@@ -126,7 +131,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
                 foreach (var dir in work.GetConsumingEnumerable(cts.Token))
                 {
                     subdirectories.Clear();
-                    var batch = ScanDirectory(dir, target, matcher, cache, subdirectories);
+                    var batch = ScanDirectory(dir, target, matcher, cache, includeOwners, subdirectories);
 
                     // 自分の分を減らす前にサブフォルダの分を増やす（途中で 0 にならないように）。
                     foreach (var sub in subdirectories)
@@ -202,9 +207,14 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
     /// 並列走査では複数スレッドから同時に呼ばれる。
     /// </summary>
     private DirectoryBatch ScanDirectory(
-        DirectoryInfo dir, IndexTarget target, ExcludeMatcher matcher, IScanCache? cache, List<DirectoryInfo> subdirectories)
+        DirectoryInfo dir, IndexTarget target, ExcludeMatcher matcher, IScanCache? cache, bool includeOwners,
+        List<DirectoryInfo> subdirectories)
     {
         var batch = new DirectoryBatch([], []);
+
+        void Add(ScannedEntry entry) => batch.Entries.Add(includeOwners
+            ? entry with { Owner = GetOwner(entry.FullPath, entry.IsDirectory), OwnerResolved = true }
+            : entry);
 
         void Skip(string path, Exception ex)
         {
@@ -226,7 +236,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
 
                     // 親を読み直さなくても、サブディレクトリ自身の時刻は更新して返す。
                     // （サブ直下のファイル追加などで時刻が変わっていると、次回以降も毎回再走査になってしまう）
-                    batch.Entries.Add(new ScannedEntry(
+                    Add(new ScannedEntry(
                         sub.Name, dir.FullName, sub.FullName, true, null, string.Empty, Owner: null,
                         sub.LastWriteTimeUtc, sub.CreationTimeUtc));
 
@@ -286,7 +296,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
             {
                 if (CreateEntry(child, dir, matcher, target.ExcludeHidden, subdirectories) is { } entry)
                 {
-                    batch.Entries.Add(entry);
+                    Add(entry);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -336,7 +346,10 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
     private void LogSkipped(string path, Exception ex) =>
         _logger.LogWarning(ex, "Skipped because it could not be accessed: {Path} ({Reason})", path, ex.Message);
 
-    /// <summary>オーナー名を取得する。Windows 以外、または取得できない場合は null。</summary>
+    /// <summary>
+    /// オーナー名を取得する。Windows 以外、または取得できない場合は null。
+    /// 並列走査で includeOwners のときは、複数のワーカーから同時に呼ばれる。
+    /// </summary>
     public virtual string? GetOwner(string fullPath, bool isDirectory)
     {
         if (!OperatingSystem.IsWindows())
