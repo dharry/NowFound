@@ -40,8 +40,10 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             return [];
         }
 
+        // フォルダの Id を (SearchFolderId, Path) のインデックスで求め、その直下を (DirectoryId, Name) のインデックスで引く。
+        var parentIds = filesDb.Directories.Where(d => d.SearchFolderId == folderId && d.Path == parent).Select(d => d.Id);
         var names = await filesDb.Files.AsNoTracking()
-            .Where(f => f.SearchFolderId == folderId && f.IsDirectory && f.Directory!.Path == parent)
+            .Where(f => parentIds.Contains(f.DirectoryId) && f.IsDirectory)
             .OrderBy(f => f.Name)
             .Select(f => f.Name)
             .ToListAsync(ct);
@@ -81,13 +83,37 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
                 }
 
                 // 指定フォルダ自身（親フォルダの中のエントリ）と、その配下すべて。
+                // StartsWith は SQLite の LIKE（大文字小文字を区別しない）になりインデックスが使えないため、範囲比較にする。
+                // パスは収集時の表記のまま一致させる。
                 var exact = request.FolderPath;
                 var trimmed = exact.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                var prefix = trimmed + Path.DirectorySeparatorChar;
+                var (lower, upper) = SubtreeRange(trimmed);
                 var parent = Path.GetDirectoryName(trimmed);
                 var leaf = Path.GetFileName(trimmed);
-                query = query.Where(f => f.Directory!.Path == exact || f.Directory.Path.StartsWith(prefix)
-                    || (f.Directory.Path == parent && f.Name == leaf));
+
+                // 対象フォルダ: 自身（指定どおりの表記と末尾の区切り文字を除いた表記）と配下（lower 以上 upper 未満）。
+                // まず [trimmed, upper) の 1 つの範囲で (SearchFolderId, Path) のインデックスを引き、
+                // 範囲に紛れる「名前の前方だけ同じ兄弟」（"reports-old" など）を残りの条件で除く。
+                var subtreeIds = filesDb.Directories
+                    .Where(d => d.SearchFolderId == folderId
+                        && string.Compare(d.Path, trimmed) >= 0 && string.Compare(d.Path, upper) < 0
+                        && (d.Path == exact || d.Path == trimmed || string.Compare(d.Path, lower) >= 0))
+                    .Select(d => d.Id);
+                if (parent is null)
+                {
+                    query = query.Where(f => subtreeIds.Contains(f.DirectoryId));
+                }
+                else
+                {
+                    // 候補のフォルダ（対象フォルダ ＋ 親フォルダ）を 1 つの IN にまとめ、(DirectoryId, Name) のインデックスで引く。
+                    // 親フォルダの中では、指定フォルダ自身のエントリ（名前 = leaf）だけを残す。
+                    var parentIds = filesDb.Directories
+                        .Where(d => d.SearchFolderId == folderId && d.Path == parent)
+                        .Select(d => d.Id);
+                    var candidateIds = subtreeIds.Concat(parentIds);
+                    query = query.Where(f => candidateIds.Contains(f.DirectoryId)
+                        && (subtreeIds.Contains(f.DirectoryId) || f.Name == leaf));
+                }
             }
         }
 
@@ -209,6 +235,16 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             ? mainDb.SearchFolders.AsNoTracking()
             : mainDb.SearchFolders.AsNoTracking().Where(f =>
                 f.GroupSearchFolders.Any(gs => gs.Group!.UserGroups.Any(ug => ug.UserId == userId)));
+
+    /// <summary>
+    /// フォルダ配下（"folder\" で始まるパス）を表す範囲 [lower, upper)。upper は末尾の区切り文字を次の文字にしたもの。
+    /// SQLite の既定の比較（BINARY）では、"folder\" で始まる文字列はすべてこの範囲に入り、それ以外は入らない。
+    /// </summary>
+    internal static (string Lower, string Upper) SubtreeRange(string folder)
+    {
+        var separator = Path.DirectorySeparatorChar;
+        return (folder + separator, folder + (char)(separator + 1));
+    }
 
     private static bool IsUnderRoot(string root, string path)
     {

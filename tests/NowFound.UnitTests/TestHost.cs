@@ -16,6 +16,9 @@ public sealed class TestHost : IAsyncDisposable
 
     public ServiceProvider Services { get; }
 
+    /// <summary>files.db の接続文字列（独自のインターセプターを付けたコンテキストを作るときに使う）。</summary>
+    public string FilesDbConnectionString => $"Data Source={_filesDbPath}";
+
     private TestHost()
     {
         var services = new ServiceCollection();

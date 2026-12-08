@@ -22,6 +22,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     private string _outsiderId = null!;
     private int _folderId;
     private int _otherFolderId;
+    private FilesSeeder _seeder = null!;
 
     private static string P(string root, params string[] parts) => Path.Combine([root, .. parts]);
 
@@ -48,7 +49,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         _otherFolderId = folders.Single(f => f.Name == "Other").Id;
         await settings.SaveGroupAsync(new GroupEdit { Name = "G", UserIds = [_memberId], FolderIds = [_folderId] });
 
-        var seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
+        var seeder = _seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
         await seeder.AddAsync(_folderId, Root, "report-2026.xlsx", "xlsx", 100, Utc(2026, 1, 10), "alice");
         await seeder.AddAsync(_folderId, Root, "memo.txt", "txt", 5, Utc(2026, 3, 1), "bob");
         await seeder.AddAsync(_folderId, P(Root, "reports"), "summary.docx", "docx", 50, Utc(2026, 2, 1), "alice");
@@ -467,5 +468,84 @@ public sealed class SearchServiceTests : IAsyncLifetime
 
         Assert.False(page.IsTotalCapped);
         Assert.Equal(7, page.TotalCount);
+    }
+
+    [Fact]
+    public async Task FolderFilter_ExcludesSiblingsWithSamePrefix()
+    {
+        // 初期データと同じ seeder を使う（登録済みフォルダの Id を引き継ぐため）。
+        var seeder = _seeder;
+        await seeder.AddAsync(_folderId, Root, "reports-old", isDirectory: true);
+        await seeder.AddAsync(_folderId, P(Root, "reports-old"), "x.txt", "txt", 1);
+        await seeder.AddAsync(_folderId, Root, "reports]", isDirectory: true);
+        await seeder.AddAsync(_folderId, P(Root, "reports]"), "y.txt", "txt", 1);
+        await seeder.AddAsync(_folderId, Root, "Reports2", isDirectory: true);
+
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, P(Root, "reports"));
+
+        // reports 自身（親の中のエントリ）と配下すべて。名前の前方だけ同じフォルダは含まない。
+        Assert.Equal(["a.txt", "old", "reports", "summary.docx"], names);
+    }
+
+    [Fact]
+    public async Task FolderFilter_WithTrailingSeparator_MatchesSameSubtree()
+    {
+        var names = await NamesAsync(
+            _adminId, true, SearchOperator.And, _folderId, P(Root, "reports") + Path.DirectorySeparatorChar);
+
+        // 末尾の区切り文字は無視され、区切り文字なしと同じ結果（フォルダ自身を含む）になる。
+        Assert.Equal(["a.txt", "old", "reports", "summary.docx"], names);
+    }
+
+    [Fact]
+    public async Task FolderFilter_RootFolder_MatchesEverythingInIt()
+    {
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, Root);
+
+        Assert.Equal(6, names.Count);
+    }
+
+    [Fact]
+    public async Task FolderFilter_UsesRangeComparisonInsteadOfLike()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sp = _scope.ServiceProvider;
+        var capture = new CommandCapture();
+        await using var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
+            .UseSqlite(_host.FilesDbConnectionString)
+            .AddInterceptors(capture)
+            .Options);
+        var search = new SearchService(sp.GetRequiredService<AppDbContext>(), filesDb, sp.GetRequiredService<IAdminSettingsService>());
+
+        var page = await search.SearchAsync(
+            new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, P(Root, "reports"), 1), ct);
+        await search.GetSubFoldersAsync(_adminId, true, _folderId, P(Root, "reports"), ct);
+
+        Assert.Equal(4, page.TotalCount);
+        Assert.NotEmpty(capture.Commands);
+        Assert.DoesNotContain(capture.Commands, c => c.Contains("LIKE", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(capture.Commands, c => c.Contains(">=", StringComparison.Ordinal));
+        Assert.Contains(capture.Commands, c => c.Contains("UNION ALL", StringComparison.Ordinal));
+    }
+
+    private sealed class CommandCapture : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = [];
+
+        public override ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            System.Data.Common.DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            Commands.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<object?> ScalarExecutedAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            object? result, CancellationToken cancellationToken = default)
+        {
+            Commands.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
     }
 }
