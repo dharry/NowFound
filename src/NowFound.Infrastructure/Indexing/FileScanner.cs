@@ -12,6 +12,9 @@ public class FileScanner(ILogger<FileScanner>? logger = null)
 {
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
 
+    /// <summary>SID → アカウント名の変換結果（1 回の走査の間、同じ SID は 1 度だけ問い合わせる）。</summary>
+    private readonly OwnerNameCache _ownerNames = new(TranslateSid);
+
     private readonly EnumerationOptions _enumerationOptions = new()
     {
         // 読めないディレクトリを黙って飛ばさず、例外として受けて警告ログに残すため false にする（再帰しないので影響は対象ディレクトリのみ）。
@@ -204,12 +207,31 @@ public class FileScanner(ILogger<FileScanner>? logger = null)
         info.Name.StartsWith('.') || (info.Attributes & FileAttributes.Hidden) != 0;
 
     [SupportedOSPlatform("windows")]
-    private static string? GetWindowsOwner(string fullPath, bool isDirectory)
+    private string? GetWindowsOwner(string fullPath, bool isDirectory)
     {
         var sid = isDirectory
             ? new DirectoryInfo(fullPath).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier))
             : new FileInfo(fullPath).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
 
-        return (sid as SecurityIdentifier)?.Translate(typeof(NTAccount)).Value;
+        // SID の取得はファイルごとに必要だが、名前への変換（ドメインコントローラーへの問い合わせ）はキャッシュする。
+        return sid is SecurityIdentifier identifier ? _ownerNames.Resolve(identifier.Value) : null;
+    }
+
+    /// <summary>SID をアカウント名へ変換する。対応するアカウントがない（削除済みなど）場合は null（キャッシュされる）。</summary>
+    private static string? TranslateSid(string sid)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            return new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value;
+        }
+        catch (IdentityNotMappedException)
+        {
+            return null;
+        }
     }
 }
