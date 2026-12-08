@@ -15,6 +15,7 @@ namespace NowFound.Infrastructure.Indexing;
 /// 既定は高速モード（前回と更新日時が同じディレクトリは読み直さず、オーナーは変更分だけ取得）。
 /// フルモードは全件を走査し、オーナーの変更も検出する。
 /// </summary>
+/// <param name="batchSize">走査中の書き込みをコミットする間隔（件数）。</param>
 public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSpan? racyWindow = null, ILogger<IndexSynchronizer>? logger = null)
 {
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
@@ -112,125 +113,131 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         var visitedDirectoryIds = new HashSet<int>();
         var folderOpenedDirectoryIds = new HashSet<int>();
 
-        // ルートディレクトリが存在するため、ルートの DirectoryId は生存として記録
-        if (!directoryIds.TryGetValue(target.Path, out var rootDirId))
+        // 走査中の書き込み（フォルダ・オーナー・ファイルの追加／更新／削除）は、プリペアド SQL で 1 つのトランザクションに書き、
+        // batchSize 件ごとにコミットする。
+        await using (var session = await FilesWriteSession.BeginAsync(filesDb, batchSize, ct))
         {
-            var rootDirEntry = new DirectoryEntry { SearchFolderId = folderId, Path = target.Path };
-            filesDb.Directories.Add(rootDirEntry);
-            await filesDb.SaveChangesAsync(ct);
-            rootDirId = rootDirEntry.Id;
-            directoryIds[target.Path] = rootDirId;
-            filesDb.ChangeTracker.Clear();
-        }
-
-        visitedDirectoryIds.Add(rootDirId);
-
-        var adds = new List<ScannedEntry>(batchSize);
-        var updates = new List<(long Id, ScannedEntry Entry)>();
-        var deletes = new List<long>();
-
-        // ルートディレクトリを初期フォルダとして開く
-        string? currentFolderPath = target.Path;
-        folderOpenedDirectoryIds.Add(rootDirId);
-        Dictionary<string, ExistingFileEntry>? currentFolderFiles = await LoadFolderFilesAsync(filesDb, rootDirId, owners, ct);
-
-        // フォルダ切り替え時の確定処理: 今回走査されなかった（削除された）直下ファイルを特定してフラッシュ
-        async Task CloseCurrentFolderAsync()
-        {
-            if (currentFolderPath is null || currentFolderFiles is null)
+            async Task<int> EnsureDirectoryAsync(string path)
             {
-                return;
-            }
-
-            foreach (var (name, oldEntry) in currentFolderFiles)
-            {
-                var fullPath = FilePaths.Combine(currentFolderPath, name);
-                if (!failedPaths.Contains(fullPath))
+                if (!directoryIds.TryGetValue(path, out var id))
                 {
-                    deletes.Add(oldEntry.Id);
-                    removed++;
-                }
-            }
-
-            if (deletes.Count >= batchSize)
-            {
-                await FlushDeletesAsync(filesDb, deletes, ct);
-            }
-
-            currentFolderFiles = null;
-        }
-
-        foreach (var scanned in scanner.Scan(target, cache, (path, ex) =>
-        {
-            failedPaths.Add(path);
-            if (Directory.Exists(path) || directoryIds.ContainsKey(path))
-            {
-                failedDirectories.Add(path);
-            }
-        }))
-        {
-            ct.ThrowIfCancellationRequested();
-
-            // サブディレクトリ自体がスキャンされた場合、その DirectoryId も生存としてマーク
-            if (scanned.IsDirectory)
-            {
-                if (!directoryIds.TryGetValue(scanned.FullPath, out var subDirId))
-                {
-                    var dirEntry = new DirectoryEntry { SearchFolderId = folderId, Path = scanned.FullPath };
-                    filesDb.Directories.Add(dirEntry);
-                    await filesDb.SaveChangesAsync(ct);
-                    subDirId = dirEntry.Id;
-                    directoryIds[scanned.FullPath] = subDirId;
-                    filesDb.ChangeTracker.Clear();
+                    id = await session.InsertDirectoryAsync(folderId, path, ct);
+                    directoryIds[path] = id;
                 }
 
-                visitedDirectoryIds.Add(subDirId);
+                return id;
             }
 
-            // フォルダが変わった場合、前のフォルダの直下削除エントリを確定し、新フォルダの直下ファイルをロード
-            if (scanned.FolderPath != currentFolderPath)
+            async Task<int?> OwnerIdAsync(string? name)
             {
-                await CloseCurrentFolderAsync();
-
-                currentFolderPath = scanned.FolderPath;
-                if (!directoryIds.TryGetValue(currentFolderPath, out var dirId))
+                if (name is null)
                 {
-                    var dirEntry = new DirectoryEntry { SearchFolderId = folderId, Path = currentFolderPath };
-                    filesDb.Directories.Add(dirEntry);
-                    await filesDb.SaveChangesAsync(ct);
-                    dirId = dirEntry.Id;
-                    directoryIds[currentFolderPath] = dirId;
-                    filesDb.ChangeTracker.Clear();
+                    return null;
                 }
 
-                visitedDirectoryIds.Add(dirId);
-                folderOpenedDirectoryIds.Add(dirId);
-                currentFolderFiles = await LoadFolderFilesAsync(filesDb, dirId, owners, ct);
+                if (owners.IdOf(name) is { } known)
+                {
+                    return known;
+                }
+
+                var id = await session.InsertOwnerAsync(name, ct);
+                owners.Add(name, id);
+                return id;
             }
 
-            if (currentFolderFiles is null || !currentFolderFiles.Remove(scanned.Name, out var old))
+            async Task<Dictionary<string, ExistingFileEntry>> LoadFolderFilesAsync(int dirId)
             {
-                adds.Add(WithOwner(scanned));
-                added++;
+                var rows = await session.LoadFolderFilesAsync(dirId, ct);
+                var dict = new Dictionary<string, ExistingFileEntry>(rows.Count, StringComparer.Ordinal);
+                foreach (var r in rows)
+                {
+                    dict[r.Name] = new ExistingFileEntry(
+                        r.Id, r.IsDirectory, r.Size, owners.NameOf(r.OwnerId), r.ModifiedAt, r.CreatedAt);
+                }
+
+                return dict;
             }
-            else
+
+            // ルートディレクトリは存在するため、ルートの DirectoryId は生存として記録し、初期フォルダとして開く。
+            var currentDirId = await EnsureDirectoryAsync(target.Path);
+            visitedDirectoryIds.Add(currentDirId);
+            folderOpenedDirectoryIds.Add(currentDirId);
+            string? currentFolderPath = target.Path;
+            Dictionary<string, ExistingFileEntry>? currentFolderFiles = await LoadFolderFilesAsync(currentDirId);
+
+            // フォルダ切り替え時の確定処理: 今回走査されなかった（削除された）直下のエントリを削除する。
+            async Task CloseCurrentFolderAsync()
             {
+                if (currentFolderPath is null || currentFolderFiles is null)
+                {
+                    return;
+                }
+
+                foreach (var (name, oldEntry) in currentFolderFiles)
+                {
+                    if (!failedPaths.Contains(FilePaths.Combine(currentFolderPath, name)))
+                    {
+                        await session.DeleteFileAsync(oldEntry.Id, ct);
+                        removed++;
+                    }
+                }
+
+                currentFolderFiles = null;
+            }
+
+            foreach (var scanned in scanner.Scan(target, cache, (path, ex) =>
+            {
+                failedPaths.Add(path);
+                if (Directory.Exists(path) || directoryIds.ContainsKey(path))
+                {
+                    failedDirectories.Add(path);
+                }
+            }))
+            {
+                ct.ThrowIfCancellationRequested();
+
+                // サブディレクトリ自体がスキャンされた場合、その DirectoryId も生存としてマーク
+                if (scanned.IsDirectory)
+                {
+                    visitedDirectoryIds.Add(await EnsureDirectoryAsync(scanned.FullPath));
+                }
+
+                // フォルダが変わった場合、前のフォルダの直下削除エントリを確定し、新フォルダの直下エントリをロード
+                if (scanned.FolderPath != currentFolderPath)
+                {
+                    await CloseCurrentFolderAsync();
+
+                    currentFolderPath = scanned.FolderPath;
+                    currentDirId = await EnsureDirectoryAsync(currentFolderPath);
+                    visitedDirectoryIds.Add(currentDirId);
+                    folderOpenedDirectoryIds.Add(currentDirId);
+                    currentFolderFiles = await LoadFolderFilesAsync(currentDirId);
+                }
+
+                if (currentFolderFiles is null || !currentFolderFiles.Remove(scanned.Name, out var old))
+                {
+                    var entry = WithOwner(scanned);
+                    await session.InsertFileAsync(folderId, currentDirId, entry, await OwnerIdAsync(entry.Owner), ct);
+                    added++;
+                    continue;
+                }
+
                 var changed = IsChanged(old, scanned);
-                var entry = scanned;
+                var current = scanned;
                 if (fullScan)
                 {
                     // フルモードはオーナーも取得して比較する（オーナーのみの変更も反映）。
-                    entry = WithOwner(scanned);
-                    changed |= old.Owner != entry.Owner;
+                    current = WithOwner(scanned);
+                    changed |= old.Owner != current.Owner;
                 }
                 else if (changed)
                 {
-                    entry = WithOwner(scanned);
+                    current = WithOwner(scanned);
                 }
 
                 if (changed)
                 {
-                    updates.Add((old.Id, entry));
+                    await session.UpdateFileAsync(old.Id, current, await OwnerIdAsync(current.Owner), ct);
                     updated++;
                 }
                 else
@@ -239,24 +246,10 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
                 }
             }
 
-            if (adds.Count >= batchSize)
-            {
-                await FlushAddsAsync(filesDb, folderId, adds, directoryIds, owners, ct);
-            }
-
-            if (updates.Count >= batchSize)
-            {
-                await FlushUpdatesAsync(filesDb, updates, owners, ct);
-            }
+            // 走査完了: 最後のフォルダを確定して、残りをコミットする。
+            await CloseCurrentFolderAsync();
+            await session.CompleteAsync(ct);
         }
-
-        // 走査完了: 最後のフォルダを確定
-        await CloseCurrentFolderAsync();
-
-        // 未フラッシュのバッチを一括反映
-        await FlushAddsAsync(filesDb, folderId, adds, directoryIds, owners, ct);
-        await FlushUpdatesAsync(filesDb, updates, owners, ct);
-        await FlushDeletesAsync(filesDb, deletes, ct);
 
         // 読み直しを省いたディレクトリ直下、および読み取りエラーのディレクトリ配下の DirectoryId を保護対象に追加
         var skipped = cache?.SkippedDirectories ?? [];
@@ -334,24 +327,6 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         return new DirectoryScanCache(dirEntries, trustedBeforeUtc);
     }
 
-    private static async Task<Dictionary<string, ExistingFileEntry>> LoadFolderFilesAsync(
-        FilesDbContext db, int dirId, OwnerCache owners, CancellationToken ct)
-    {
-        var rows = await db.Files.AsNoTracking()
-            .Where(f => f.DirectoryId == dirId)
-            .Select(f => new { f.Id, f.Name, f.IsDirectory, f.Size, f.OwnerId, f.ModifiedAt, f.CreatedAt })
-            .ToListAsync(ct);
-
-        var dict = new Dictionary<string, ExistingFileEntry>(rows.Count, StringComparer.Ordinal);
-        foreach (var r in rows)
-        {
-            dict[r.Name] = new ExistingFileEntry(
-                r.Id, r.IsDirectory, r.Size, owners.NameOf(r.OwnerId), r.ModifiedAt, r.CreatedAt);
-        }
-
-        return dict;
-    }
-
     private ScannedEntry WithOwner(ScannedEntry entry) =>
         entry with { Owner = scanner.GetOwner(entry.FullPath, entry.IsDirectory) };
 
@@ -388,142 +363,6 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
             await db.SaveChangesAsync(ct);
             db.ChangeTracker.Clear();
         }
-    }
-
-    private static async Task FlushAddsAsync(
-        FilesDbContext db, int folderId, List<ScannedEntry> adds,
-        Dictionary<string, int> directoryIds, OwnerCache owners, CancellationToken ct)
-    {
-        if (adds.Count == 0)
-        {
-            return;
-        }
-
-        // 参照先（フォルダ・オーナー）を先に作って ID を得てから、ファイルを挿入する。
-        var newDirectories = adds.Select(a => a.FolderPath).Where(p => !directoryIds.ContainsKey(p)).Distinct().ToList();
-        if (newDirectories.Count > 0)
-        {
-            var entities = newDirectories.Select(p => new DirectoryEntry { SearchFolderId = folderId, Path = p }).ToList();
-            db.Directories.AddRange(entities);
-            await db.SaveChangesAsync(ct);
-            foreach (var entity in entities)
-            {
-                directoryIds[entity.Path] = entity.Id;
-            }
-
-            db.ChangeTracker.Clear();
-        }
-
-        await owners.EnsureAsync(db, adds.Select(a => a.Owner), ct);
-
-        db.Files.AddRange(adds.Select(s => new FileEntry
-        {
-            SearchFolderId = folderId,
-            DirectoryId = directoryIds[s.FolderPath],
-            Name = s.Name,
-            IsDirectory = s.IsDirectory,
-            Size = s.Size,
-            Extension = s.Extension,
-            OwnerId = owners.IdOf(s.Owner),
-            ModifiedAt = s.ModifiedAt,
-            CreatedAt = s.CreatedAt,
-        }));
-        await db.SaveChangesAsync(ct);
-        db.ChangeTracker.Clear();
-        adds.Clear();
-    }
-
-    private static async Task FlushUpdatesAsync(
-        FilesDbContext db, List<(long Id, ScannedEntry Entry)> updates, OwnerCache owners, CancellationToken ct)
-    {
-        if (updates.Count == 0)
-        {
-            return;
-        }
-
-        await owners.EnsureAsync(db, updates.Select(u => u.Entry.Owner), ct);
-
-        // トランザクションとプリペアードステートメントにより、個別コミット(N+1)を解消して一括更新する
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var connection = (Microsoft.Data.Sqlite.SqliteConnection)db.Database.GetDbConnection();
-        if (connection.State != System.Data.ConnectionState.Open)
-        {
-            await connection.OpenAsync(ct);
-        }
-
-        await using (var cmd = connection.CreateCommand())
-        {
-            cmd.Transaction = (Microsoft.Data.Sqlite.SqliteTransaction?)tx.GetDbTransaction();
-            cmd.CommandText = @"
-UPDATE Files SET
-    IsDirectory = $isDir,
-    Extension = $ext,
-    Size = $size,
-    OwnerId = $ownerId,
-    ModifiedAt = $modAt,
-    CreatedAt = $creAt
-WHERE Id = $id;";
-
-            var pId = cmd.Parameters.Add("$id", Microsoft.Data.Sqlite.SqliteType.Integer);
-            var pIsDir = cmd.Parameters.Add("$isDir", Microsoft.Data.Sqlite.SqliteType.Integer);
-            var pExt = cmd.Parameters.Add("$ext", Microsoft.Data.Sqlite.SqliteType.Text);
-            var pSize = cmd.Parameters.Add("$size", Microsoft.Data.Sqlite.SqliteType.Integer);
-            var pOwnerId = cmd.Parameters.Add("$ownerId", Microsoft.Data.Sqlite.SqliteType.Integer);
-            var pModAt = cmd.Parameters.Add("$modAt", Microsoft.Data.Sqlite.SqliteType.Text);
-            var pCreAt = cmd.Parameters.Add("$creAt", Microsoft.Data.Sqlite.SqliteType.Text);
-
-            cmd.Prepare();
-
-            foreach (var (id, s) in updates)
-            {
-                var ownerId = owners.IdOf(s.Owner);
-                pId.Value = id;
-                pIsDir.Value = s.IsDirectory ? 1 : 0;
-                pExt.Value = s.Extension;
-                pSize.Value = (object?)s.Size ?? DBNull.Value;
-                pOwnerId.Value = (object?)ownerId ?? DBNull.Value;
-                pModAt.Value = s.ModifiedAt.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF");
-                pCreAt.Value = s.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF");
-
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-        }
-
-        await tx.CommitAsync(ct);
-        db.ChangeTracker.Clear();
-        updates.Clear();
-    }
-
-    private static async Task FlushDeletesAsync(FilesDbContext db, List<long> deletes, CancellationToken ct)
-    {
-        if (deletes.Count == 0)
-        {
-            return;
-        }
-
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var connection = (Microsoft.Data.Sqlite.SqliteConnection)db.Database.GetDbConnection();
-        if (connection.State != System.Data.ConnectionState.Open)
-        {
-            await connection.OpenAsync(ct);
-        }
-
-        await using (var cmd = connection.CreateCommand())
-        {
-            cmd.Transaction = (Microsoft.Data.Sqlite.SqliteTransaction?)tx.GetDbTransaction();
-            cmd.CommandText = "DELETE FROM Files WHERE Id = $id;";
-            var pId = cmd.Parameters.Add("$id", Microsoft.Data.Sqlite.SqliteType.Integer);
-            cmd.Prepare();
-
-            foreach (var id in deletes)
-            {
-                pId.Value = id;
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-        }
-
-        await tx.CommitAsync(ct);
-        deletes.Clear();
     }
 
     private static async Task<int> DeleteFilesByDirectoryIdsAsync(
@@ -671,7 +510,7 @@ WHERE SearchFolderId = $folderId
     private sealed record ExistingFileEntry(
         long Id, bool IsDirectory, long? Size, string? Owner, DateTime ModifiedAt, DateTime CreatedAt);
 
-    /// <summary>オーナー名と ID の対応。見つからない名前は Owners 表へ追加する。</summary>
+    /// <summary>オーナー名と ID の対応（Owners 表の内容）。新しい名前は書き込みセッションで追加してから登録する。</summary>
     private sealed class OwnerCache
     {
         private readonly Dictionary<string, int> _idByName;
@@ -690,24 +529,10 @@ WHERE SearchFolderId = $folderId
 
         public int? IdOf(string? name) => name is not null && _idByName.TryGetValue(name, out var id) ? id : null;
 
-        public async Task EnsureAsync(FilesDbContext db, IEnumerable<string?> names, CancellationToken ct)
+        public void Add(string name, int id)
         {
-            var missing = names.OfType<string>().Where(n => !_idByName.ContainsKey(n)).Distinct().ToList();
-            if (missing.Count == 0)
-            {
-                return;
-            }
-
-            var entities = missing.Select(n => new OwnerEntry { Name = n }).ToList();
-            db.Owners.AddRange(entities);
-            await db.SaveChangesAsync(ct);
-            foreach (var entity in entities)
-            {
-                _idByName[entity.Name] = entity.Id;
-                _nameById[entity.Id] = entity.Name;
-            }
-
-            db.ChangeTracker.Clear();
+            _idByName[name] = id;
+            _nameById[id] = name;
         }
     }
 
