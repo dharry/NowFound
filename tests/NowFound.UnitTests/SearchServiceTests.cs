@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NowFound.Application.Search;
 using NowFound.Application.Settings;
@@ -412,6 +413,39 @@ public sealed class SearchServiceTests : IAsyncLifetime
         Assert.Equal(3, second.Items.Count);
         Assert.Empty(beyond.Items);
         Assert.True(beyond.IsTotalCapped);
+    }
+
+    [Fact]
+    public async Task Capped_IgnoresRequestedSortAndReturnsStorageOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
+        await users.SetPageSizeAsync(_adminId, 3, ct);
+        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        var byId = await filesDb.Files.AsNoTracking().OrderBy(f => f.Id).Select(f => f.Name).ToListAsync(ct);
+        var search = CappedService(5);
+
+        Task<SearchPage> Page(int p) => search.SearchAsync(
+            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, p, SearchSortKey.Name, Descending: true), ct);
+
+        var first = await Page(1);
+        var second = await Page(2);
+
+        Assert.True(first.IsUnsorted);
+        Assert.Equal(byId.Take(3), first.Items.Select(i => i.Name));
+        Assert.Equal(byId.Skip(3).Take(3), second.Items.Select(i => i.Name));
+    }
+
+    [Fact]
+    public async Task NotCapped_AppliesRequestedSort()
+    {
+        var page = await CappedService(7).SearchAsync(
+            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1, SearchSortKey.Name, Descending: true),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(page.IsUnsorted);
+        var names = page.Items.Select(i => i.Name).ToList();
+        Assert.Equal(names.OrderByDescending(n => n, StringComparer.Ordinal), names);
     }
 
     [Fact]

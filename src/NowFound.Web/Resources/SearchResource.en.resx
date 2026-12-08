@@ -264,6 +264,9 @@
   <data name="Search.Results.CappedNotice" xml:space="preserve">
     <value>Too many results: only the first {0} are shown. Add conditions to narrow the search.</value>
   </data>
+  <data name="Search.Results.CappedUnsortedNotice" xml:space="preserve">
+    <value>Too many results: the first {0} are shown without sorting. Add conditions to narrow the search and enable sorting.</value>
+  </data>
   <data name="Search.Results.RangeSummary" xml:space="preserve">
     <value>{1}–{2} of {0} results</value>
   </data>

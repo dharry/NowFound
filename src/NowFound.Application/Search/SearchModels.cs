@@ -159,12 +159,17 @@ public static class SearchLimits
 
 /// <param name="TotalCount">ヒット件数。<paramref name="IsTotalCapped"/> のときは上限値（実際はそれ以上）。</param>
 /// <param name="IsTotalCapped">ヒット件数が上限を超えたため、全件を数えていない。</param>
+/// <param name="IsUnsorted">
+/// 指定の並べ替えを行わず、格納順（Id 順）の先頭から返した。ヒット件数が上限を超えるあいまいな検索で、
+/// 全ヒットの結合・並べ替えを避けるため。
+/// </param>
 public sealed record SearchPage(
     IReadOnlyList<SearchResultItem> Items,
     int Page,
     int PageSize,
     int TotalCount,
-    bool IsTotalCapped = false)
+    bool IsTotalCapped = false,
+    bool IsUnsorted = false)
 {
     public int TotalPages => PageSize <= 0 ? 0 : (int)Math.Ceiling(TotalCount / (double)PageSize);
 }

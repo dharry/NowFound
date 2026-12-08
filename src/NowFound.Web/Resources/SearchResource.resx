@@ -264,6 +264,9 @@
   <data name="Search.Results.CappedNotice" xml:space="preserve">
     <value>件数が多いため、先頭の {0} 件までを表示しています。条件を追加して絞り込んでください。</value>
   </data>
+  <data name="Search.Results.CappedUnsortedNotice" xml:space="preserve">
+    <value>件数が多いため、並べ替えをせずに先頭の {0} 件までを表示しています。条件を追加して絞り込むと並べ替えできます。</value>
+  </data>
   <data name="Search.Results.RangeSummary" xml:space="preserve">
     <value>{0} 件中 {1}～{2} 件</value>
   </data>

@@ -140,15 +140,18 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         // 上限を超えるページ（深い OFFSET）は問い合わせない。
         if ((long)(page - 1) * pageSize >= total)
         {
-            return new SearchPage([], page, pageSize, total, capped);
+            return new SearchPage([], page, pageSize, total, capped, IsUnsorted: capped);
         }
 
-        var rows = await ToRows(Order(query, request.SortKey, request.Descending)
+        // あいまいな検索（上限超え）は、全ヒットをフォルダと結合して並べ替えると重いため、
+        // 指定の並べ替えをせず主キー（rowid）順に先頭から返す。主キー順は走査順なので、フォルダごとにまとまって並ぶ。
+        var ordered = capped ? query.OrderBy(f => f.Id) : Order(query, request.SortKey, request.Descending);
+        var rows = await ToRows(ordered
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize))
             .ToListAsync(ct);
 
-        return new SearchPage([.. rows.Select(r => ToItem(r, folders))], page, pageSize, total, capped);
+        return new SearchPage([.. rows.Select(r => ToItem(r, folders))], page, pageSize, total, capped, IsUnsorted: capped);
     }
 
     public async IAsyncEnumerable<SearchResultItem> ExportAsync(
