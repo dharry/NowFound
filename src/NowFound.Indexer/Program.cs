@@ -68,10 +68,11 @@ try
 {
     await filesDb.Database.MigrateAsync(cts.Token);
     var targets = await IndexSynchronizer.LoadTargetsAsync(mainDb, cts.Token);
-    logger.LogInformation("Indexer started ({Mode})", options.Full ? "full" : "fast");
-    Console.WriteLine($"Target folders: {targets.Count} ({(options.Full ? "full mode" : "fast mode")})");
+    logger.LogInformation("Indexer started ({Mode}, parallel {Parallelism})", options.Full ? "full" : "fast", options.Parallelism);
+    Console.WriteLine($"Target folders: {targets.Count} ({(options.Full ? "full mode" : "fast mode")}, parallel {options.Parallelism})");
 
-    var result = await new IndexSynchronizer(new FileScanner(loggerFactory.CreateLogger<FileScanner>())).SyncAllAsync(
+    var scanner = new FileScanner(loggerFactory.CreateLogger<FileScanner>(), options.Parallelism);
+    var result = await new IndexSynchronizer(scanner).SyncAllAsync(
         filesDb,
         targets,
         options.Full,

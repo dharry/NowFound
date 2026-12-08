@@ -45,10 +45,10 @@ public sealed class FileScannerResilienceTests : IDisposable
     private sealed class FailingScanner(string failingName, ILogger<FileScanner> logger) : FileScanner(logger)
     {
         protected override ScannedEntry? CreateEntry(
-            FileSystemInfo child, DirectoryInfo dir, ExcludeMatcher matcher, bool excludeHidden, Stack<DirectoryInfo> pending) =>
+            FileSystemInfo child, DirectoryInfo dir, ExcludeMatcher matcher, bool excludeHidden, ICollection<DirectoryInfo> subdirectories) =>
             child.Name == failingName
                 ? throw new UnauthorizedAccessException("denied")
-                : base.CreateEntry(child, dir, matcher, excludeHidden, pending);
+                : base.CreateEntry(child, dir, matcher, excludeHidden, subdirectories);
     }
 
     private sealed class ListLogger : ILogger<FileScanner>

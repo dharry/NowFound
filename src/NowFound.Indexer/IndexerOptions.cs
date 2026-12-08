@@ -2,10 +2,16 @@ namespace NowFound.Indexer;
 
 /// <summary>コマンドライン引数。解析に失敗した内容は <see cref="Errors"/> に入る。</summary>
 public sealed record IndexerOptions(
-    string MainDb, string FilesDb, bool Full, bool ShowHelp, IReadOnlyList<string> Errors)
+    string MainDb, string FilesDb, bool Full, bool ShowHelp, IReadOnlyList<string> Errors, int Parallelism = IndexerOptions.DefaultParallelism)
 {
     public const string DefaultMainDb = "main.db";
     public const string DefaultFilesDb = "files.db";
+
+    /// <summary>同時に列挙するフォルダ数の既定値。</summary>
+    public const int DefaultParallelism = 4;
+
+    /// <summary>同時に列挙するフォルダ数の上限。</summary>
+    public const int MaxParallelism = 64;
 
     private static readonly string[] HelpFlags = ["-h", "--help", "-help", "-?", "/?", "/h", "/help"];
 
@@ -15,6 +21,7 @@ public sealed record IndexerOptions(
         var filesDb = DefaultFilesDb;
         var full = false;
         var help = false;
+        var parallelism = DefaultParallelism;
         var errors = new List<string>();
 
         for (var i = 0; i < args.Count; i++)
@@ -40,13 +47,29 @@ public sealed record IndexerOptions(
             {
                 filesDb = ReadValue(name, inlineValue, args, ref i, errors) ?? filesDb;
             }
+            else if (name.Equals("--parallel", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = ReadValue(name, inlineValue, args, ref i, errors);
+                if (value is not null)
+                {
+                    if (int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
+                        && n is >= 1 and <= MaxParallelism)
+                    {
+                        parallelism = n;
+                    }
+                    else
+                    {
+                        errors.Add($"{name} must be an integer from 1 to {MaxParallelism}: {value}");
+                    }
+                }
+            }
             else
             {
                 errors.Add($"Unknown argument: {arg}");
             }
         }
 
-        return new IndexerOptions(mainDb, filesDb, full, help, errors);
+        return new IndexerOptions(mainDb, filesDb, full, help, errors, parallelism);
     }
 
     /// <summary>ヘルプ（使い方）の本文。</summary>
@@ -65,6 +88,9 @@ public sealed record IndexerOptions(
           --files-db <path>   Output search DB. Created if missing; the schema is upgraded to the latest
                               Default: {DefaultFilesDb} (current directory)
           --full              Rescan everything (full mode)
+          --parallel <n>      Number of folders listed at the same time (1-{MaxParallelism})
+                              Default: {DefaultParallelism}. Higher values help on network shares (SMB);
+                              use 1 to scan with a single thread
           -h, --help          Show this help and exit
 
         Modes:

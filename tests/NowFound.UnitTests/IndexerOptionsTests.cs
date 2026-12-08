@@ -17,6 +17,43 @@ public class IndexerOptionsTests
         Assert.False(options.Full);
         Assert.False(options.ShowHelp);
         Assert.Empty(options.Errors);
+        Assert.Equal(IndexerOptions.DefaultParallelism, options.Parallelism);
+    }
+
+    [Theory]
+    [InlineData(new[] { "--parallel", "8" }, 8)]
+    [InlineData(new[] { "--parallel=1" }, 1)]
+    [InlineData(new[] { "--PARALLEL", "64" }, 64)]
+    public void Parallel_ValidValue_IsUsed(string[] args, int expected)
+    {
+        var options = Parse(args);
+
+        Assert.Empty(options.Errors);
+        Assert.Equal(expected, options.Parallelism);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("65")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("4.5")]
+    public void Parallel_InvalidValue_IsError(string value)
+    {
+        var options = Parse("--parallel", value);
+
+        var error = Assert.Single(options.Errors);
+        Assert.Contains("--parallel", error);
+        Assert.Equal(IndexerOptions.DefaultParallelism, options.Parallelism);
+    }
+
+    [Fact]
+    public void Parallel_MissingValue_IsError()
+    {
+        var options = Parse("--parallel", "--full");
+
+        Assert.Contains(options.Errors, e => e.Contains("--parallel requires a value"));
+        Assert.True(options.Full);
     }
 
     [Theory]

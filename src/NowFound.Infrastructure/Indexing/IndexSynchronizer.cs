@@ -711,7 +711,10 @@ WHERE SearchFolderId = $folderId
         }
     }
 
-    /// <summary>前回の files.db の内容に基づく枝刈り。ディレクトリ（IsDirectory == true）のみを保持する軽量キャッシュ。</summary>
+    /// <summary>
+    /// 前回の files.db の内容に基づく枝刈り。ディレクトリ（IsDirectory == true）のみを保持する軽量キャッシュ。
+    /// 並列走査で複数スレッドから呼ばれる。参照用の辞書は作成後に変更しないので、書き込みのある SkippedDirectories だけロックする。
+    /// </summary>
     private sealed class DirectoryScanCache : IScanCache
     {
         private readonly Dictionary<string, DateTime> _dirMtimeByPath;
@@ -728,6 +731,9 @@ WHERE SearchFolderId = $folderId
             _subdirsByParentPath = list.ToLookup(d => d.ParentPath, d => d.Path, StringComparer.Ordinal);
         }
 
+        private readonly Lock _skippedLock = new();
+
+        /// <summary>読み直しを省いたディレクトリ。走査の完了後に読むこと。</summary>
         public HashSet<string> SkippedDirectories { get; } = new(StringComparer.Ordinal);
 
         public int SkippedEntryCount => 0;
@@ -742,7 +748,11 @@ WHERE SearchFolderId = $folderId
                 return false;
             }
 
-            SkippedDirectories.Add(directoryPath);
+            lock (_skippedLock)
+            {
+                SkippedDirectories.Add(directoryPath);
+            }
+
             knownSubdirectories = [.. _subdirsByParentPath[directoryPath]];
             return true;
         }

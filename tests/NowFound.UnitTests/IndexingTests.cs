@@ -334,9 +334,9 @@ public sealed class IndexingTests : IAsyncLifetime
     private sealed class FailingFileScanner(string failingName) : FileScanner
     {
         protected override ScannedEntry? CreateEntry(
-            FileSystemInfo child, DirectoryInfo dir, ExcludeMatcher matcher, bool excludeHidden, Stack<DirectoryInfo> pending) =>
+            FileSystemInfo child, DirectoryInfo dir, ExcludeMatcher matcher, bool excludeHidden, ICollection<DirectoryInfo> subdirectories) =>
             child.Name == failingName
                 ? throw new UnauthorizedAccessException("Simulated read access denied")
-                : base.CreateEntry(child, dir, matcher, excludeHidden, pending);
+                : base.CreateEntry(child, dir, matcher, excludeHidden, subdirectories);
     }
 }
