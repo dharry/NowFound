@@ -528,6 +528,122 @@ public sealed class SearchServiceTests : IAsyncLifetime
         Assert.Contains(capture.Commands, c => c.Contains("UNION ALL", StringComparison.Ordinal));
     }
 
+    private (SearchService Search, FilesDbContext Db, CommandCapture Capture) CapturingService(int countLimit)
+    {
+        var sp = _scope.ServiceProvider;
+        var capture = new CommandCapture();
+        var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
+            .UseSqlite(_host.FilesDbConnectionString)
+            .AddInterceptors(capture)
+            .Options);
+        var search = new SearchService(sp.GetRequiredService<AppDbContext>(), filesDb, sp.GetRequiredService<IAdminSettingsService>())
+        {
+            CountLimit = countLimit,
+        };
+        return (search, filesDb, capture);
+    }
+
+    private async Task<List<string>> NamesInIdOrderAsync(params string[] names)
+    {
+        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        return await filesDb.Files.AsNoTracking().Where(f => names.Contains(f.Name)).OrderBy(f => f.Id).Select(f => f.Name)
+            .ToListAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task FtsDriver_FileNameAndOtherCondition_ReturnsIntersectionWithinPermissions()
+    {
+        var conditions = new[] { C(SearchField.FileName, "rep"), C(SearchField.Extension, "txt") };
+
+        Assert.Equal(["secret-report.txt"], await NamesAsync(_adminId, true, SearchOperator.And, null, null, conditions));
+        Assert.Empty(await NamesAsync(_memberId, false, SearchOperator.And, null, null, conditions));
+        Assert.Equal(["reports"], await NamesAsync(
+            _adminId, true, SearchOperator.And, _folderId, Root, C(SearchField.FileName, "rep"), C(SearchField.FileName, "ts")));
+    }
+
+    [Theory]
+    [InlineData(SearchField.FileName, "rep", new[] { "report-2026.xlsx", "reports", "secret-report.txt" })]
+    [InlineData(SearchField.All, "txt", new[] { "memo.txt", "a.txt", "secret-report.txt" })]
+    public async Task FtsDriver_Capped_ReturnsStorageOrderAcrossPages(SearchField field, string text, string[] expected)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
+        await users.SetPageSizeAsync(_adminId, 1, ct);
+        var (search, filesDb, _) = CapturingService(countLimit: 2);
+        await using var _ = filesDb;
+
+        var names = new List<string>();
+        for (var p = 1; p <= 2; p++)
+        {
+            var page = await search.SearchAsync(
+                new SearchRequest(_adminId, true, [C(field, text)], SearchOperator.And, null, null, p, SearchSortKey.Name, Descending: true), ct);
+            Assert.True(page.IsUnsorted);
+            names.AddRange(page.Items.Select(i => i.Name));
+        }
+
+        // 上限 2 件まで（Id 順の先頭 2 件）。指定した並べ替え（名前の降順）は使わない。
+        Assert.Equal((await NamesInIdOrderAsync(expected)).Take(2), names);
+    }
+
+    [Fact]
+    public async Task FtsDriver_GeneratedSql_StartsFromFtsWithoutInListOrCast()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 1);
+        await using var _ = filesDb;
+
+        foreach (var field in new[] { SearchField.FileName, SearchField.All })
+        {
+            capture.Commands.Clear();
+            var page = await search.SearchAsync(
+                new SearchRequest(_adminId, true, [C(field, "report")], SearchOperator.And, null, null, 1), ct);
+            Assert.True(page.IsUnsorted);
+
+            var fts = capture.Commands.Where(c => c.Contains("FilesFts", StringComparison.Ordinal)).ToList();
+            Assert.Equal(2, fts.Count); // 件数とページ
+            Assert.All(fts, sql =>
+            {
+                Assert.Contains("LIMIT 9223372036854775807", sql);
+                Assert.DoesNotContain("CAST(", sql);
+                Assert.DoesNotContain("\"Id\" IN (", sql);
+            });
+        }
+    }
+
+    [Fact]
+    public async Task FtsDriver_NotUsedForOrConditions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (search, filesDb, capture) = CapturingService(countLimit: 100);
+        await using var _ = filesDb;
+
+        var page = await search.SearchAsync(new SearchRequest(
+            _adminId, true, [C(SearchField.FileName, "rep"), C(SearchField.Extension, "docx")], SearchOperator.Or, null, null, 1), ct);
+
+        Assert.Equal(["report-2026.xlsx", "reports", "secret-report.txt", "summary.docx"], page.Items.Select(i => i.Name).Order().ToList());
+        Assert.DoesNotContain(capture.Commands, c => c.Contains("LIMIT 9223372036854775807", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FtsDriver_ExportAndSortedSearch_UseRequestedOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var request = new SearchRequest(
+            _adminId, true, [C(SearchField.FileName, "rep")], SearchOperator.And, null, null, 1, SearchSortKey.Name, Descending: true);
+
+        var page = await _search.SearchAsync(request, ct);
+        var exported = new List<string>();
+        await foreach (var item in _search.ExportAsync(request, 100, ct))
+        {
+            exported.Add(item.Name);
+        }
+
+        string[] expected = ["secret-report.txt", "reports", "report-2026.xlsx"];
+        Assert.False(page.IsUnsorted);
+        Assert.Equal(expected, page.Items.Select(i => i.Name));
+        Assert.Equal(expected, exported);
+    }
+
     private sealed class CommandCapture : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
     {
         public List<string> Commands { get; } = [];

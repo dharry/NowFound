@@ -53,10 +53,16 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     private sealed record AllowedFolder(int Id, string Path, bool IsShared, string? ShareName);
 
     /// <summary>
+    /// 条件を適用した問い合わせ。
+    /// <paramref name="Query"/> は並べ替え前、<paramref name="InStorageOrder"/> は格納順（Id 順）に並べたもの。
+    /// </summary>
+    private sealed record PreparedQuery(IQueryable<FileEntry> Query, IQueryable<FileEntry> InStorageOrder);
+
+    /// <summary>
     /// 権限・フォルダ絞り込み・検索条件を適用した問い合わせ（並べ替え・ページ送りの前）。
     /// 絞り込み先が見えない・配下でない場合は Query が null（結果は空）。検索とエクスポートで共有する。
     /// </summary>
-    private async Task<(IQueryable<FileEntry>? Query, Dictionary<int, AllowedFolder> Folders)> BuildQueryAsync(
+    private async Task<(PreparedQuery? Query, Dictionary<int, AllowedFolder> Folders)> BuildQueryAsync(
         SearchRequest request, CancellationToken ct)
     {
         var allowed = await AccessibleFolders(request.UserId, request.IsAdmin)
@@ -117,13 +123,89 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             }
         }
 
-        var predicate = BuildPredicate(request.Conditions, request.Operator, request.TimeZone);
+        // AND で結ぶ条件のうち 1 つを、FTS の一致 Id を Id 順に流す「起点」にできれば、そこから Files を引く結合にする。
+        // IN (SELECT rowid FROM FilesFts ...) は一致をすべて集めてから Files を引くため、一致が数十万件あると
+        // 件数の上限（CountLimit）や 1 ページ分に達しても止まれない。起点から順に引けば、上限に達したところで止まる。
+        var (driver, others) = SelectDriver(request.Conditions, request.Operator);
+        var predicate = BuildPredicate(others, request.Operator, request.TimeZone);
         if (predicate is not null)
         {
             query = query.Where(predicate);
         }
 
-        return (query, folders);
+        if (driver is null)
+        {
+            return (new PreparedQuery(query, query.OrderBy(f => f.Id)), folders);
+        }
+
+        var driverIds = DriverIds(driver);
+        var driven = from m in driverIds join f in query on m.Value equals f.Id select f;
+
+        // 格納順は起点の Id（結合の外側の列そのもの）で並べる。f.Id や式で並べると、SQLite は起点の順序を使えず全件を並べ替える。
+        var drivenInStorageOrder = from m in driverIds join f in query on m.Value equals f.Id orderby m.Value select f;
+        return (new PreparedQuery(driven, drivenInStorageOrder), folders);
+    }
+
+    /// <summary>
+    /// 起点にする条件を選ぶ。AND で結ぶ（または条件が 1 つの）とき、FTS を使う「ファイル名」「すべて」（3 文字以上）の最初の 1 つ。
+    /// フォルダ名だけの条件は起点にしない（一致フォルダの全ファイルを Id 順に並べ直す必要があり、今の IN のほうが速い）。
+    /// </summary>
+    private static (SearchCondition? Driver, IReadOnlyList<SearchCondition> Others) SelectDriver(
+        IReadOnlyList<SearchCondition> conditions, SearchOperator op)
+    {
+        var active = conditions.Where(c => !c.IsEmpty).ToList();
+        if (op != SearchOperator.And && active.Count > 1)
+        {
+            return (null, conditions);
+        }
+
+        var driver = active.FirstOrDefault(c =>
+            c.Field is SearchField.FileName or SearchField.All && c.Text!.Trim().Length >= MinFtsLength);
+        return driver is null ? (null, conditions) : (driver, [.. active.Where(c => !ReferenceEquals(c, driver))]);
+    }
+
+    /// <summary>
+    /// 起点の条件に一致する Files.Id を Id 順に返すサブクエリ。
+    /// 「すべて」は 3 つ（ファイル名・フォルダ名・拡張子）を Id 順の UNION にし、SQLite のマージ（一時表なしの重複除去）で流す。
+    /// LIMIT を付けているのは、サブクエリの ORDER BY を SQLite に省かせないため（省かれると全件を一時表に集めてしまう）。
+    /// </summary>
+    /// <summary>起点のサブクエリの 1 行（Files.Id）。</summary>
+    /// <remarks>
+    /// SqlQuery&lt;long&gt; だと EF Core が列を CAST(Value AS INTEGER) で包み、並べ替えにも CAST が付いて
+    /// SQLite がサブクエリの順序を使えなくなるため、列をそのまま参照できるクラスで受ける。
+    /// </remarks>
+    private sealed class DriverRow
+    {
+        public long Value { get; init; }
+    }
+
+    private IQueryable<DriverRow> DriverIds(SearchCondition condition)
+    {
+        var text = condition.Text!.Trim();
+        var phrase = ToPhrase(text);
+        if (condition.Field == SearchField.FileName)
+        {
+            return filesDb.Database.SqlQuery<DriverRow>($"""
+                SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase} ORDER BY rowid LIMIT 9223372036854775807
+                """);
+        }
+
+        var ext = text.TrimStart('.').ToLowerInvariant();
+        return string.IsNullOrEmpty(ext)
+            ? filesDb.Database.SqlQuery<DriverRow>($"""
+                SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase}
+                UNION
+                SELECT Id AS Value FROM Files WHERE DirectoryId IN (SELECT rowid FROM DirectoriesFts WHERE DirectoriesFts MATCH {phrase})
+                ORDER BY 1 LIMIT 9223372036854775807
+                """)
+            : filesDb.Database.SqlQuery<DriverRow>($"""
+                SELECT rowid AS Value FROM FilesFts WHERE FilesFts MATCH {phrase}
+                UNION
+                SELECT Id AS Value FROM Files WHERE DirectoryId IN (SELECT rowid FROM DirectoriesFts WHERE DirectoriesFts MATCH {phrase})
+                UNION
+                SELECT Id AS Value FROM Files WHERE Extension = {ext}
+                ORDER BY 1 LIMIT 9223372036854775807
+                """);
     }
 
     private sealed record ResultRow(
@@ -151,11 +233,13 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         var pageSize = await ResolvePageSizeAsync(request.UserId, ct);
         var page = Math.Max(1, request.Page);
 
-        var (query, folders) = await BuildQueryAsync(request, ct);
-        if (query is null)
+        var (prepared, folders) = await BuildQueryAsync(request, ct);
+        if (prepared is null)
         {
             return new SearchPage([], page, pageSize, 0);
         }
+
+        var query = prepared.Query;
 
         // 全件は数えず、上限 + 1 件まで数えて「上限を超えたか」だけを判定する（数百万件ヒットでも上限件数で打ち切る）。
         var limit = Math.Max(1, CountLimit);
@@ -171,7 +255,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
 
         // あいまいな検索（上限超え）は、全ヒットをフォルダと結合して並べ替えると重いため、
         // 指定の並べ替えをせず主キー（rowid）順に先頭から返す。主キー順は走査順なので、フォルダごとにまとまって並ぶ。
-        var ordered = capped ? query.OrderBy(f => f.Id) : Order(query, request.SortKey, request.Descending);
+        var ordered = capped ? prepared.InStorageOrder : Order(query, request.SortKey, request.Descending);
         var rows = await ToRows(ordered
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize))
@@ -183,14 +267,14 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     public async IAsyncEnumerable<SearchResultItem> ExportAsync(
         SearchRequest request, int maxRows, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var (query, folders) = await BuildQueryAsync(request, ct);
-        if (query is null || maxRows <= 0)
+        var (prepared, folders) = await BuildQueryAsync(request, ct);
+        if (prepared is null || maxRows <= 0)
         {
             yield break;
         }
 
         // 件数集計も全件ロードもせず、リーダーから 1 行ずつ流す。
-        var rows = ToRows(Order(query, request.SortKey, request.Descending).Take(maxRows)).AsAsyncEnumerable();
+        var rows = ToRows(Order(prepared.Query, request.SortKey, request.Descending).Take(maxRows)).AsAsyncEnumerable();
         await foreach (var row in rows.WithCancellation(ct))
         {
             yield return ToItem(row, folders);
