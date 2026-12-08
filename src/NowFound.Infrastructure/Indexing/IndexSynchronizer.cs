@@ -252,12 +252,12 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         }
 
         // 読み直しを省いたディレクトリ直下、および読み取りエラーのディレクトリ配下の DirectoryId を保護対象に追加
+        // 配下かどうかは親を順にたどって判定する（全フォルダ × エラーのフォルダ数の前方一致比較を避ける）。
         var skipped = cache?.SkippedDirectories ?? [];
+        var failedTrees = new DirectoryTreeSet(failedDirectories);
         foreach (var (path, id) in directoryIds)
         {
-            if (skipped.Contains(path)
-                || failedDirectories.Contains(path)
-                || failedDirectories.Any(d => path.StartsWith(d + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+            if (skipped.Contains(path) || failedTrees.ContainsSelfOrAncestor(path))
             {
                 visitedDirectoryIds.Add(id);
                 folderOpenedDirectoryIds.Add(id);

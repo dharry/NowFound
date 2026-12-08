@@ -276,6 +276,32 @@ public sealed class IndexingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Sync_WhenDirectoryCannotBeRead_KeepsItsWholeSubtree_ButNotSiblingsWithSamePrefix()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Write("locked/a.txt");
+        Write("locked/sub/deep/deep.txt");
+        Write("locked-other/gone.txt");
+        Write("open/b.txt");
+        await Synchronizer().SyncAsync(_db, Target(), ct: ct);
+
+        // locked-other は実際に消す。locked は読み取りエラー（配下も辿れない）にする。
+        Directory.Delete(Path.Combine(_root, "locked-other"), recursive: true);
+        var result = await new IndexSynchronizer(new FailingFileScanner("locked"), batchSize: 2).SyncAsync(_db, Target(), ct: ct);
+
+        var names = await _db.Files.AsNoTracking().Select(f => f.Name).ToListAsync(ct);
+        Assert.Contains("locked", names);
+        Assert.Contains("a.txt", names);
+        Assert.Contains("sub", names);
+        Assert.Contains("deep", names);
+        Assert.Contains("deep.txt", names);
+        Assert.Contains("b.txt", names);
+        Assert.DoesNotContain("locked-other", names);
+        Assert.DoesNotContain("gone.txt", names);
+        Assert.Equal(2, result.Removed);
+    }
+
+    [Fact]
     public async Task Sync_DirectoryBecomesEmpty_RemovesAllItsFiles()
     {
         var f1 = Write("sub/f1.txt", "1");
