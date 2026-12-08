@@ -5,6 +5,8 @@
 #   .\register-indexer-task.ps1 -DailyAt 02:00  Change daily full scan time
 #   .\register-indexer-task.ps1 -HourlyOnly   Register only the Hourly task
 #   .\register-indexer-task.ps1 -DailyOnly    Register only the Daily Full task
+#   .\register-indexer-task.ps1 -Parallel 8   Pass --parallel 8 to the indexer (folders listed at once)
+#   .\register-indexer-task.ps1 -DryRun       Show what would be registered without changing anything
 #   .\register-indexer-task.ps1 -Unregister   Remove both scheduled tasks
 #
 # Must be run from an elevated (Administrator) PowerShell.
@@ -17,6 +19,8 @@ param(
     [switch]$HourlyOnly,
     [switch]$DailyOnly,
     [string]$TaskName = '',
+    [int]$Parallel = 0,
+    [switch]$DryRun,
     [switch]$Unregister,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RemainingArgs
@@ -24,7 +28,8 @@ param(
 
 function Show-Usage {
     Write-Host @'
-Usage: .\register-indexer-task.ps1 [-DailyAt <HH:mm>] [-HourlyIntervalHours <hours>] [-HourlyOnly] [-DailyOnly] [-Unregister]
+Usage: .\register-indexer-task.ps1 [-DailyAt <HH:mm>] [-HourlyIntervalHours <hours>] [-HourlyOnly] [-DailyOnly]
+                                  [-Parallel <1-64>] [-DryRun] [-Unregister]
 
 Registers NowFound indexer tasks in Windows Task Scheduler (SYSTEM / LOCALSYSTEM, highest privileges).
 By default, registers 2 tasks:
@@ -37,12 +42,18 @@ Options:
   -HourlyOnly                 Register only the hourly task
   -DailyOnly                  Register only the daily full task
   -TaskName <name>            Specify a single custom task name
+  -Parallel <1-64>            Number of folders the indexer lists at once (passed as --parallel).
+                              If omitted, the indexer's default (4) is used.
+  -DryRun                     Show the tasks and arguments that would be registered; change nothing
+                              (does not require administrator privileges)
   -Unregister                 Remove scheduled tasks
   -h, --help, -help           Show this usage
 
 Examples:
   .\register-indexer-task.ps1
   .\register-indexer-task.ps1 -DailyAt 02:00
+  .\register-indexer-task.ps1 -Parallel 8
+  .\register-indexer-task.ps1 -Parallel 8 -DryRun
   .\register-indexer-task.ps1 -Unregister
 '@
 }
@@ -59,11 +70,21 @@ if ($RemainingArgs) {
     exit 1
 }
 
+if ($PSBoundParameters.ContainsKey('Parallel') -and ($Parallel -lt 1 -or $Parallel -gt 64)) {
+    Write-Host "-Parallel must be an integer from 1 to 64: $Parallel"
+    Write-Host ''
+    Show-Usage
+    exit 1
+}
+
 $ErrorActionPreference = 'Stop'
 
-$principalCheck = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not $principalCheck.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Administrator privileges are required. Run this script from an elevated PowerShell.'
+# -DryRun only shows what would be registered, so it does not need administrator privileges.
+if (-not $DryRun) {
+    $principalCheck = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $principalCheck.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Administrator privileges are required. Run this script from an elevated PowerShell.'
+    }
 }
 
 # Determine which tasks to process
@@ -87,6 +108,10 @@ if ($Unregister) {
     }
 
     foreach ($name in ($tasksToRemove | Select-Object -Unique)) {
+        if ($DryRun) {
+            Write-Host "[DryRun] Would remove task '$name' if it exists."
+            continue
+        }
         if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskName $name -Confirm:$false
             Write-Host "Removed task '$name'."
@@ -106,7 +131,10 @@ $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccou
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
 
 foreach ($target in $targetTasks) {
-    $argsStr = if ($target.Full) { '--full' } else { '' }
+    $indexerArgs = @()
+    if ($target.Full) { $indexerArgs += '--full' }
+    if ($Parallel -gt 0) { $indexerArgs += "--parallel $Parallel" }
+    $argsStr = $indexerArgs -join ' '
     $cmdArgs = if ($argsStr) {
         "/c `"`"$batPath`" $argsStr`""
     } else {
@@ -126,11 +154,22 @@ foreach ($target in $targetTasks) {
         $scheduleDesc = "every $HourlyIntervalHours hour(s)"
     }
 
+    if ($DryRun) {
+        Write-Host "[DryRun] Task '$($target.Name)': $scheduleDesc, cmd.exe $cmdArgs"
+        continue
+    }
+
     Register-ScheduledTask -TaskName $target.Name -Action $action -Trigger $trigger `
         -Principal $principal -Settings $settings -Force `
         -Description $description | Out-Null
 
     Write-Host "Registered task '$($target.Name)': $scheduleDesc as SYSTEM (LOCALSYSTEM, highest privileges)."
+}
+
+if ($DryRun) {
+    Write-Host ''
+    Write-Host '[DryRun] Nothing was registered.'
+    return
 }
 
 Write-Host ''
