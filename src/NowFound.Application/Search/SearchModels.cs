@@ -147,11 +147,24 @@ public sealed record SearchResultItem(
     public string ShownFolderPath => DisplayFolderPath ?? FolderPath;
 }
 
+/// <summary>検索の件数集計に関する上限。</summary>
+public static class SearchLimits
+{
+    /// <summary>
+    /// 件数を数える上限。これを超えるヒットは「上限以上」として扱い、全件は数えない。
+    /// 大量データ（数百万件）でヒット件数の集計が全件走査になるのを避けるため。ページ送りもこの件数までに限る。
+    /// </summary>
+    public const int CountLimit = 10_000;
+}
+
+/// <param name="TotalCount">ヒット件数。<paramref name="IsTotalCapped"/> のときは上限値（実際はそれ以上）。</param>
+/// <param name="IsTotalCapped">ヒット件数が上限を超えたため、全件を数えていない。</param>
 public sealed record SearchPage(
     IReadOnlyList<SearchResultItem> Items,
     int Page,
     int PageSize,
-    int TotalCount)
+    int TotalCount,
+    bool IsTotalCapped = false)
 {
     public int TotalPages => PageSize <= 0 ? 0 : (int)Math.Ceiling(TotalCount / (double)PageSize);
 }

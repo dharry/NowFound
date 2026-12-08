@@ -13,7 +13,7 @@
             <span>@Model.Page / @Model.TotalPages</span>
             @if (Model.TotalCount > 0)
             {
-                <span class="pager-range">(@Model.StartItem–@Model.EndItem / @Model.TotalCount.ToString("N0") @L["Pager.ItemsUnit"])</span>
+                <span class="pager-range">(@Model.StartItem–@Model.EndItem / @Model.TotalCount.ToString("N0")@(Model.IsTotalCapped ? "+" : "") @L["Pager.ItemsUnit"])</span>
             }
         </span>
         @if (Model.Page < Model.TotalPages && Model.NextUrl is not null)

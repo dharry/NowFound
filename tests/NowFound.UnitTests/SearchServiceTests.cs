@@ -4,6 +4,7 @@ using NowFound.Application.Settings;
 using NowFound.Application.Users;
 using NowFound.Domain.Entities;
 using NowFound.Infrastructure.Data;
+using NowFound.Infrastructure.Search;
 
 namespace NowFound.UnitTests;
 
@@ -377,5 +378,60 @@ public sealed class SearchServiceTests : IAsyncLifetime
         // 2文字 "me" は LIKE フォールバックで memo.txt にヒット
         var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "me"));
         Assert.Equal(["memo.txt"], names);
+    }
+
+    private SearchService CappedService(int countLimit)
+    {
+        var sp = _scope.ServiceProvider;
+        return new SearchService(
+            sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<FilesDbContext>(), sp.GetRequiredService<IAdminSettingsService>())
+        {
+            CountLimit = countLimit,
+        };
+    }
+
+    [Fact]
+    public async Task Count_AboveLimit_IsCappedAndPagingStopsAtLimit()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
+        await users.SetPageSizeAsync(_adminId, 3, ct);
+        var search = CappedService(5);
+
+        Task<SearchPage> Page(int p) => search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, p), ct);
+
+        var first = await Page(1);
+        var second = await Page(2);
+        var beyond = await Page(3);
+
+        // 7 件ヒットするが、上限 5 件までしか数えない。
+        Assert.True(first.IsTotalCapped);
+        Assert.Equal(5, first.TotalCount);
+        Assert.Equal(2, first.TotalPages);
+        Assert.Equal(3, first.Items.Count);
+        Assert.Equal(3, second.Items.Count);
+        Assert.Empty(beyond.Items);
+        Assert.True(beyond.IsTotalCapped);
+    }
+
+    [Fact]
+    public async Task Count_AtLimit_IsNotCapped()
+    {
+        var page = await CappedService(7).SearchAsync(
+            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+
+        Assert.False(page.IsTotalCapped);
+        Assert.Equal(7, page.TotalCount);
+    }
+
+    [Fact]
+    public async Task Count_DefaultLimit_IsSearchLimitsCountLimit()
+    {
+        Assert.Equal(SearchLimits.CountLimit, CappedService(SearchLimits.CountLimit).CountLimit);
+        var page = await _search.SearchAsync(
+            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+
+        Assert.False(page.IsTotalCapped);
+        Assert.Equal(7, page.TotalCount);
     }
 }

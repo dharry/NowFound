@@ -316,6 +316,8 @@ legend { padding: 0 8px; color: var(--md-on-surface-variant); font-size: 0.8125r
 .validation-summary { border-left: 4px solid var(--md-error); background: color-mix(in srgb, var(--md-error) 14%, var(--md-surface)); color: var(--md-on-surface); }
 .validation-summary ul { margin: 0; padding-left: 20px; }
 .notice { border-left: 4px solid var(--md-success); background: color-mix(in srgb, var(--md-success) 14%, var(--md-surface)); color: var(--md-on-surface); }
+/* 件数の上限を超えたときの案内（成功ではないので中立色） */
+.notice.capped-notice { border-left-color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 10%, var(--md-surface)); }
 
 /* ---- テーブル ---- */
 table {

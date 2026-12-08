@@ -15,7 +15,8 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// <summary>FTS5 trigram は 3 文字以上でのみ使える。</summary>
     private const int MinFtsLength = 3;
 
-
+    /// <summary>件数を数える上限（既定は <see cref="SearchLimits.CountLimit"/>）。テストで小さくできるよう init で差し替え可能にする。</summary>
+    public int CountLimit { get; init; } = SearchLimits.CountLimit;
 
     public async Task<IReadOnlyList<AccessibleFolder>> GetAccessibleFoldersAsync(
         string userId, bool isAdmin, CancellationToken ct = default) =>
@@ -130,13 +131,24 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             return new SearchPage([], page, pageSize, 0);
         }
 
-        var total = await query.CountAsync(ct);
+        // 全件は数えず、上限 + 1 件まで数えて「上限を超えたか」だけを判定する（数百万件ヒットでも上限件数で打ち切る）。
+        var limit = Math.Max(1, CountLimit);
+        var counted = await query.Take(limit + 1).CountAsync(ct);
+        var capped = counted > limit;
+        var total = capped ? limit : counted;
+
+        // 上限を超えるページ（深い OFFSET）は問い合わせない。
+        if ((long)(page - 1) * pageSize >= total)
+        {
+            return new SearchPage([], page, pageSize, total, capped);
+        }
+
         var rows = await ToRows(Order(query, request.SortKey, request.Descending)
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize))
             .ToListAsync(ct);
 
-        return new SearchPage([.. rows.Select(r => ToItem(r, folders))], page, pageSize, total);
+        return new SearchPage([.. rows.Select(r => ToItem(r, folders))], page, pageSize, total, capped);
     }
 
     public async IAsyncEnumerable<SearchResultItem> ExportAsync(

@@ -258,6 +258,12 @@
   <data name="Search.Warning.InvalidSize" xml:space="preserve">
     <value>サイズは 0 以上の数値で指定してください。使えない値のサイズ条件は無視しました。</value>
   </data>
+  <data name="Search.Results.RangeSummaryCapped" xml:space="preserve">
+    <value>{0} 件以上のうち {1}～{2} 件</value>
+  </data>
+  <data name="Search.Results.CappedNotice" xml:space="preserve">
+    <value>件数が多いため、先頭の {0} 件までを表示しています。条件を追加して絞り込んでください。</value>
+  </data>
   <data name="Search.Results.RangeSummary" xml:space="preserve">
     <value>{0} 件中 {1}～{2} 件</value>
   </data>

@@ -258,6 +258,12 @@
   <data name="Search.Warning.InvalidSize" xml:space="preserve">
     <value>Specify the size as a number of 0 or more. Size conditions with unusable values were ignored.</value>
   </data>
+  <data name="Search.Results.RangeSummaryCapped" xml:space="preserve">
+    <value>{1}–{2} of {0}+ results</value>
+  </data>
+  <data name="Search.Results.CappedNotice" xml:space="preserve">
+    <value>Too many results: only the first {0} are shown. Add conditions to narrow the search.</value>
+  </data>
   <data name="Search.Results.RangeSummary" xml:space="preserve">
     <value>{1}–{2} of {0} results</value>
   </data>

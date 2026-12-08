@@ -7,7 +7,8 @@ public sealed record PagerModel(
     string? PreviousUrl,
     string? NextUrl,
     int PageSize = 0,
-    int TotalCount = 0)
+    int TotalCount = 0,
+    bool IsTotalCapped = false)
 {
     public bool IsVisible => TotalPages > 1;
 
@@ -30,5 +31,6 @@ public sealed record PagerModel(
         result.Page > 1 ? url(result.Page - 1) : null,
         result.Page < result.TotalPages ? url(result.Page + 1) : null,
         result.PageSize,
-        result.TotalCount);
+        result.TotalCount,
+        result.IsTotalCapped);
 }
