@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using NowFound.Domain.Entities;
 
 namespace NowFound.Infrastructure.Data;
@@ -13,6 +14,15 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
     public DbSet<OwnerEntry> Owners => Set<OwnerEntry>();
 
     public DbSet<IndexFolderState> IndexFolderStates => Set<IndexFolderState>();
+
+    /// <summary>
+    /// 「OrderBy なしの Skip/Take」警告を files.db でだけ出さない。
+    /// 検索の件数判定（上限 + 1 件まで数える Take().Count()）は並び順で結果が変わらず、並べ替えると打ち切れなくなるため
+    /// 意図して OrderBy を付けていない。検索のたびに警告がログに出て肥大するのを防ぐ。
+    /// main.db・ope.db では付け忘れに気づけるよう警告を残す。
+    /// </summary>
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+        optionsBuilder.ConfigureWarnings(w => w.Ignore(CoreEventId.RowLimitingOperationWithoutOrderByWarning));
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
