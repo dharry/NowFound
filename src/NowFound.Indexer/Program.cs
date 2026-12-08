@@ -96,23 +96,43 @@ try
     Console.WriteLine($"Target folders: {targets.Count} ({(options.Full ? "full mode" : "fast mode")}, parallel {options.Parallelism})");
 
     var scanner = new FileScanner(loggerFactory.CreateLogger<FileScanner>(), options.Parallelism);
-    var result = await new IndexSynchronizer(scanner).SyncAllAsync(
-        filesDb,
-        targets,
-        options.Full,
-        (target, folderResult, fullScan) => Console.WriteLine(
-            $"  [{(fullScan ? "full" : "fast")}] {target.Path}: added {folderResult.Added} / updated {folderResult.Updated} / "
-            + $"removed {folderResult.Removed} / unchanged {folderResult.Unchanged} / skipped {folderResult.SkippedDirectories} directories"),
-        cts.Token);
-    Console.WriteLine($"Done: added {result.Added} / updated {result.Updated} / removed {result.Removed} / unchanged {result.Unchanged}");
-    logger.LogInformation(
-        "Done: added {Added} / updated {Updated} / removed {Removed} / unchanged {Unchanged}",
-        result.Added, result.Updated, result.Removed, result.Unchanged);
+    if (options.Full)
+    {
+        // フル走査は新しい DB に作り直し、完成した中身を files.db に書き写す（Web は書き写しの完了まで以前の内容で検索できる）。
+        var rebuild = await new IndexRebuilder(scanner, logger: loggerFactory.CreateLogger<IndexRebuilder>()).RebuildAsync(
+            options.FilesDb,
+            targets,
+            (target, folder) => Console.WriteLine(
+                folder.RootMissing
+                    ? $"  [rebuild] {target.Path}: not found; existing entries kept"
+                    : $"  [rebuild] {target.Path}: {folder.Entries} entries"
+                        + (folder.ReadErrors > 0 ? $" ({folder.ReadErrors} read errors; existing entries kept there)" : string.Empty)),
+            cts.Token);
+        Console.WriteLine($"Done (full rebuild): {rebuild.Entries} entries / kept {rebuild.PreservedEntries} existing entries");
+        logger.LogInformation(
+            "Done (full rebuild): {Entries} entries / kept {Preserved} existing entries", rebuild.Entries, rebuild.PreservedEntries);
+    }
+    else
+    {
+        var result = await new IndexSynchronizer(scanner).SyncAllAsync(
+            filesDb,
+            targets,
+            full: false,
+            (target, folderResult, fullScan) => Console.WriteLine(
+                $"  [{(fullScan ? "full" : "fast")}] {target.Path}: added {folderResult.Added} / updated {folderResult.Updated} / "
+                + $"removed {folderResult.Removed} / unchanged {folderResult.Unchanged} / skipped {folderResult.SkippedDirectories} directories"),
+            cts.Token);
+        Console.WriteLine($"Done: added {result.Added} / updated {result.Updated} / removed {result.Removed} / unchanged {result.Unchanged}");
+        logger.LogInformation(
+            "Done: added {Added} / updated {Updated} / removed {Removed} / unchanged {Unchanged}",
+            result.Added, result.Updated, result.Removed, result.Unchanged);
+    }
 
     // 検索用の統計情報の更新と WAL の切り詰め。失敗しても収集結果は保存済みなので、警告にとどめて正常終了する。
+    // フル再構築では統計情報も書き写し済みなので、WAL の切り詰めだけを行う。
     try
     {
-        var maintenance = await FilesDbMaintenance.RunAsync(filesDb, cts.Token);
+        var maintenance = await FilesDbMaintenance.RunAsync(filesDb, analyze: !options.Full, cts.Token);
         if (!maintenance.CheckpointCompleted)
         {
             logger.LogInformation("The WAL file could not be fully truncated because files.db was being read; it will be applied later.");

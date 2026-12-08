@@ -24,17 +24,22 @@ public static class FilesDbMaintenance
     /// <summary>ANALYZE がインデックスごとに調べるおおよその行数。</summary>
     public const int AnalysisLimit = 1000;
 
-    public static async Task<FilesDbMaintenanceResult> RunAsync(FilesDbContext db, CancellationToken ct = default)
+    public static Task<FilesDbMaintenanceResult> RunAsync(FilesDbContext db, CancellationToken ct = default) =>
+        RunAsync(db, analyze: true, ct);
+
+    /// <param name="analyze">false なら統計情報の更新を省き、WAL の書き戻しと切り詰めだけを行う（統計情報を作り済みのとき）。</param>
+    public static async Task<FilesDbMaintenanceResult> RunAsync(FilesDbContext db, bool analyze, CancellationToken ct = default)
     {
         await db.Database.OpenConnectionAsync(ct);
         try
         {
             var connection = db.Database.GetDbConnection();
 
-            await using (var analyze = connection.CreateCommand())
+            if (analyze)
             {
-                analyze.CommandText = $"PRAGMA analysis_limit={AnalysisLimit}; ANALYZE;";
-                await analyze.ExecuteNonQueryAsync(ct);
+                await using var command = connection.CreateCommand();
+                command.CommandText = $"PRAGMA analysis_limit={AnalysisLimit}; ANALYZE;";
+                await command.ExecuteNonQueryAsync(ct);
             }
 
             // 結果は 1 行（busy, WAL のページ数, 書き戻したページ数）。busy = 1 は読み取り中の接続があり完了できなかった。

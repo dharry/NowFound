@@ -97,7 +97,11 @@ public sealed record IndexerOptions(
           Default (fast mode) Folders whose modified time is unchanged since the last run are not re-read;
                               only changes are applied. Owners are looked up only for new or changed files.
           --full              Scans every folder and file. Also picks up files that were merely overwritten
-                              and owner-only changes. It is slow, so it suits periodic runs (e.g. weekly).
+                              and owner-only changes. It is slow, so it suits periodic runs (e.g. daily).
+                              files.db is rebuilt in a new database next to it (files.db.rebuild) and then
+                              copied into files.db at once; searches keep working on the previous content
+                              until the copy completes. Needs free disk space of about 3 times files.db.
+                              Entries of folders that are missing or unreadable are kept from the previous files.db.
           The first run for a search folder, or a run after its path/exclude settings changed,
           automatically scans that folder in full even without --full.
 
