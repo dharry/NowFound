@@ -1,4 +1,8 @@
 using System.Net;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NowFound.Domain.Entities;
+using NowFound.Infrastructure.Data;
 
 namespace NowFound.IntegrationTests;
 
@@ -25,6 +29,42 @@ public sealed class InformationTests : IDisposable
         Assert.Contains("files.db", html);
         Assert.Contains("SQLite", html);
         Assert.Contains("href=\"/Information\"", html);
+    }
+
+    [Fact]
+    public async Task Admin_FilesDbCounts_ComeFromIndexerStatistics_WithNote()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var admin = _factory.CreateBrowserLikeClient();
+        await admin.LoginAsAdminAsync();
+        const string Note = "最終収集時点の件数";
+
+        // Indexer の実行前（統計なし）は COUNT(*) で数え、注記は出さない。
+        var before = await admin.GetStringAsync("/Information", ct);
+        Assert.Contains("<li>Files: 0</li>", before);
+        Assert.DoesNotContain(Note, before);
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+            var directory = new DirectoryEntry { SearchFolderId = 1, Path = Path.GetTempPath() };
+            files.Directories.Add(directory);
+            await files.SaveChangesAsync(ct);
+            var now = DateTime.UtcNow;
+            files.Files.AddRange(new[] { "a.dat", "b.dat" }.Select(name => new FileEntry
+            {
+                SearchFolderId = 1, DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
+            }));
+            await files.SaveChangesAsync(ct);
+            await files.Database.ExecuteSqlRawAsync("PRAGMA analysis_limit=1000; ANALYZE;", ct);
+        }
+
+        var after = await admin.GetStringAsync("/Information", ct);
+
+        Assert.Contains("<li>Files: 2 *</li>", after);
+        Assert.Contains("<li>Directories: 1 *</li>", after);
+        Assert.Contains(Note, after);
+        Assert.DoesNotContain("<li>AspNetUsers: 1 *</li>", after);
     }
 
     [Fact]

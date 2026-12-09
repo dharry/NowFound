@@ -43,7 +43,10 @@
     <value>ope.db（操作ログ）</value>
   </data>
   <data name="Information.Db.Counts" xml:space="preserve">
-    <value>件数（COUNT(*)）</value>
+    <value>件数</value>
+  </data>
+  <data name="Information.Db.FromStatistics" xml:space="preserve">
+    <value>* 最終収集時点の件数（Indexer が収集の最後に記録した統計情報）。それ以外は現在の件数（COUNT(*)）。</value>
   </data>
   <data name="Information.Framework" xml:space="preserve">
     <value>稼働している .NET</value>

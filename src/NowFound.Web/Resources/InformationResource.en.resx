@@ -43,7 +43,10 @@
     <value>ope.db (operation log)</value>
   </data>
   <data name="Information.Db.Counts" xml:space="preserve">
-    <value>Rows (COUNT(*))</value>
+    <value>Rows</value>
+  </data>
+  <data name="Information.Db.FromStatistics" xml:space="preserve">
+    <value>* Row count as of the last indexing run (statistics recorded by the indexer at the end of the run). Other counts are current (COUNT(*)).</value>
   </data>
   <data name="Information.Framework" xml:space="preserve">
     <value>Running .NET</value>

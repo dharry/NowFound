@@ -15,9 +15,12 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
     {
         var databases = new List<DatabaseSummary>
         {
-            await DescribeAsync("main", mainDb, ct),
-            await DescribeAsync("ope", operationLogDb, ct),
-            await DescribeAsync("files", filesDb, ct),
+            await DescribeAsync("main", mainDb, useStatistics: false, ct),
+            await DescribeAsync("ope", operationLogDb, useStatistics: false, ct),
+
+            // files.db は数千万件になり、COUNT(*) は索引を丸ごと読む（2,000 万件で約 270 MB）。ディスクから読むと数秒かかるため、
+            // 書き込む唯一のプロセスである Indexer が収集の最後に ANALYZE で記録した行数（sqlite_stat1）を使う。
+            await DescribeAsync("files", filesDb, useStatistics: true, ct),
         };
 
         return new HostInfo(CollectHost(), CollectRuntime(), databases);
@@ -76,7 +79,10 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
         return null;
     }
 
-    private static async Task<DatabaseSummary> DescribeAsync(string name, DbContext db, CancellationToken ct)
+    /// <param name="useStatistics">
+    /// 行数を統計情報（sqlite_stat1）から読む。統計のないテーブル（ANALYZE 前など）は COUNT(*) で数える。
+    /// </param>
+    private static async Task<DatabaseSummary> DescribeAsync(string name, DbContext db, bool useStatistics, CancellationToken ct)
     {
         var provider = db.Database.ProviderName ?? string.Empty;
         string? path = null;
@@ -107,9 +113,17 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
             command.CommandText = "SELECT sqlite_version()";
             version = (await command.ExecuteScalarAsync(ct))?.ToString();
 
-            // 件数は COUNT(*) で DB 側に集計させる。テーブル名は EF のモデル由来（利用者の入力ではない）。
+            var statistics = useStatistics ? await ReadStatisticsRowCountsAsync(command, ct) : [];
+
+            // 統計がなければ COUNT(*) で DB 側に集計させる。テーブル名は EF のモデル由来（利用者の入力ではない）。
             foreach (var table in db.Model.GetEntityTypes().Select(e => e.GetTableName()).OfType<string>().Distinct().Order())
             {
+                if (statistics.TryGetValue(table, out var rows))
+                {
+                    tables.Add(new TableCount(table, rows, FromStatistics: true));
+                    continue;
+                }
+
                 command.CommandText = $"SELECT COUNT(*) FROM \"{table}\"";
                 tables.Add(new TableCount(table, Convert.ToInt64(await command.ExecuteScalarAsync(ct))));
             }
@@ -123,6 +137,41 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
         }
 
         return new DatabaseSummary(name, DisplayProvider(provider), version, path, size, tables);
+    }
+
+    /// <summary>
+    /// sqlite_stat1 に記録されたテーブルごとの行数（stat 列の先頭の数）。ANALYZE が一度も実行されていなければ空。
+    /// 1 つのテーブルに索引ごとの行があるが、先頭の数はどれもテーブルの行数なので、最初の行を使う。
+    /// </summary>
+    private static async Task<Dictionary<string, long>> ReadStatisticsRowCountsAsync(
+        System.Data.Common.DbCommand command, CancellationToken ct)
+    {
+        var counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'";
+        if (Convert.ToInt64(await command.ExecuteScalarAsync(ct)) == 0)
+        {
+            return counts;
+        }
+
+        command.CommandText = "SELECT tbl, stat FROM sqlite_stat1";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (reader.IsDBNull(0) || reader.IsDBNull(1))
+            {
+                continue;
+            }
+
+            var stat = reader.GetString(1);
+            var end = stat.IndexOf(' ');
+            if (long.TryParse(end < 0 ? stat : stat[..end], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var rows))
+            {
+                counts.TryAdd(reader.GetString(0), rows);
+            }
+        }
+
+        return counts;
     }
 
     private static string DisplayProvider(string provider) =>

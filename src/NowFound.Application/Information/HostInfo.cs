@@ -13,8 +13,12 @@ public sealed record HostSummary(
 /// <summary>稼働中の .NET ランタイムの情報。</summary>
 public sealed record RuntimeSummary(string FrameworkDescription, string Version, string ProcessArchitecture);
 
-/// <summary>テーブル 1 つ分の行数（<c>SELECT COUNT(*)</c> の結果）。</summary>
-public sealed record TableCount(string Table, long Rows);
+/// <summary>テーブル 1 つ分の行数。</summary>
+/// <param name="FromStatistics">
+/// <c>true</c> は SQLite の統計情報（sqlite_stat1。Indexer が収集の最後に ANALYZE で更新する）から読んだ、最終収集時点の行数。
+/// <c>false</c> は <c>SELECT COUNT(*)</c> で数えた現在の行数。
+/// </param>
+public sealed record TableCount(string Table, long Rows, bool FromStatistics = false);
 
 /// <summary>データベース 1 つ分の情報。<paramref name="Name"/> は main / ope / files。</summary>
 public sealed record DatabaseSummary(

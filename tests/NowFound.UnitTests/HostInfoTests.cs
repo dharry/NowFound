@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NowFound.Application.Information;
 using NowFound.Infrastructure.Data;
@@ -101,6 +102,58 @@ public class HostInfoTests
         Assert.Contains(info.Databases.Single(d => d.Name == "main").Tables, t => t.Table == "AspNetUsers" && t.Rows >= 1);
     }
 
+    private static async Task AnalyzeAsync(DbContext db) =>
+        await db.Database.ExecuteSqlRawAsync("PRAGMA analysis_limit=1000; ANALYZE;", TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task GetAsync_FilesDbWithStatistics_ReadsRowCountsFromStatisticsInsteadOfCounting()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await TestHost.CreateAsync();
+        await using (var seedScope = host.Services.CreateAsyncScope())
+        {
+            var filesDb = seedScope.ServiceProvider.GetRequiredService<FilesDbContext>();
+            var seeder = new FilesSeeder(filesDb);
+            await seeder.AddAsync(1, "/data", "a.txt", ".txt", 10);
+            await seeder.AddAsync(1, "/data", "b.txt", ".txt", 20);
+            await seeder.AddAsync(1, "/data/sub", "c.txt", ".txt", 30);
+            await AnalyzeAsync(filesDb); // Indexer が収集の最後に行う ANALYZE と同じ。
+
+            // ANALYZE の後に増えた行は、次の収集（ANALYZE）までは件数に入らない（COUNT(*) していない）。
+            await seeder.AddAsync(1, "/data", "late.txt", ".txt", 40);
+        }
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(ct);
+
+        var files = info.Databases.Single(d => d.Name == "files").Tables.ToDictionary(t => t.Table);
+        Assert.Equal(new TableCount("Files", 3, FromStatistics: true), files["Files"]);
+        Assert.Equal(new TableCount("Directories", 2, FromStatistics: true), files["Directories"]);
+
+        // 統計のないテーブル（ANALYZE の時点で空だった IndexFolderStates など）は COUNT(*) で数える。
+        Assert.Equal(new TableCount("IndexFolderStates", 0), files["IndexFolderStates"]);
+    }
+
+    [Fact]
+    public async Task GetAsync_MainAndOperationLogDb_AlwaysCountEvenWithStatistics()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await TestHost.CreateAsync();
+        await using (var seedScope = host.Services.CreateAsyncScope())
+        {
+            await AnalyzeAsync(seedScope.ServiceProvider.GetRequiredService<AppDbContext>());
+            await AnalyzeAsync(seedScope.ServiceProvider.GetRequiredService<OperationLogDbContext>());
+        }
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(ct);
+
+        Assert.All(
+            info.Databases.Where(d => d.Name is "main" or "ope").SelectMany(d => d.Tables),
+            t => Assert.False(t.FromStatistics, t.Table));
+        Assert.Contains(info.Databases.Single(d => d.Name == "main").Tables, t => t.Table == "AspNetUsers" && t.Rows >= 1);
+    }
+
     [Fact]
     public async Task GetAsync_WithEmptyFilesDb_CountsZero()
     {
@@ -109,6 +162,10 @@ public class HostInfoTests
 
         var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(TestContext.Current.CancellationToken);
 
-        Assert.All(info.Databases.Single(d => d.Name == "files").Tables, t => Assert.Equal(0, t.Rows));
+        Assert.All(info.Databases.Single(d => d.Name == "files").Tables, t =>
+        {
+            Assert.Equal(0, t.Rows);
+            Assert.False(t.FromStatistics);
+        });
     }
 }
