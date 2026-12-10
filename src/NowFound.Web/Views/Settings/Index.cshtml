@@ -3,9 +3,20 @@
 @using NowFound.Application.Settings
 @using NowFound.Web.Resources
 @inject IStringLocalizer<SettingsResource> L
+@inject IStringLocalizer<SearchResource> SearchL
 @model PageSizeViewModel
 @{
     ViewData["Title"] = L["Settings.Title"].Value;
+
+    // 検索語の最小文字数の表（入力欄の名前, 検索画面と同じ種別名）
+    var minLengthRows = new (string Name, string Label)[]
+    {
+        (nameof(PageSizeViewModel.MinLengthAll), SearchL["Search.Field.All"].Value),
+        (nameof(PageSizeViewModel.MinLengthFileName), SearchL["Search.Field.FileName"].Value),
+        (nameof(PageSizeViewModel.MinLengthFolderName), SearchL["Search.Field.FolderName"].Value),
+        (nameof(PageSizeViewModel.MinLengthExtension), SearchL["Search.Field.Extension"].Value),
+        (nameof(PageSizeViewModel.MinLengthOwner), SearchL["Search.Field.Owner"].Value),
+    };
 }
 <h1>@L["Settings.Title"]</h1>
 <div class="card">
@@ -30,10 +41,32 @@
             <input asp-for="AdminListPageSize" type="number" min="1" max="10000" required />
             <p class="muted">@L["Settings.AdminListPageSizeNote"]</p>
         </div>
+        <h2>@L["Settings.Search.Title"]</h2>
         <div class="field">
             <label asp-for="SearchCountLimit">@L["Settings.SearchCountLimit"]</label>
             <input asp-for="SearchCountLimit" type="number" min="@SearchLimits.CountLimitMin" max="@SearchLimits.CountLimitMax" step="1000" required />
             <p class="muted">@L["Settings.SearchCountLimitNote", SearchLimits.CountLimitMin.ToString("N0"), SearchLimits.CountLimitMax.ToString("N0"), SearchLimits.CountLimit.ToString("N0")]</p>
+        </div>
+        <div class="field">
+            <span class="label" id="min-length-label">@L["Settings.Search.MinLength"]</span>
+            <p class="muted">@L["Settings.Search.MinLengthNote", SearchMinLengthSettings.Min, SearchMinLengthSettings.Max]</p>
+            <table class="min-length-table" aria-labelledby="min-length-label">
+                <thead>
+                    <tr>
+                        <th scope="col">@L["Settings.Search.MinLength.Field"]</th>
+                        <th scope="col">@L["Settings.Search.MinLength.Chars"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var (name, label) in minLengthRows)
+                    {
+                        <tr>
+                            <th scope="row"><label for="@name">@label</label></th>
+                            <td><input id="@name" name="@name" value="@ViewData.Eval(name)" type="number" min="@SearchMinLengthSettings.Min" max="@SearchMinLengthSettings.Max" required /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
         </div>
         <h2>@L["Settings.Incremental.Title"]</h2>
         <p class="muted">@L["Settings.Incremental.Note"]</p>
@@ -44,6 +77,7 @@
             <label asp-for="IncrementalMinChars">@L["Settings.Incremental.MinChars"]</label>
             <input asp-for="IncrementalMinChars" type="number" min="@IncrementalSearchSettings.MinCharsMin" max="@IncrementalSearchSettings.MinCharsMax" required />
             <p class="muted">@L["Settings.Incremental.MinCharsNote", IncrementalSearchSettings.MinCharsMin, IncrementalSearchSettings.MinCharsMax]</p>
+            <p class="muted">@L["Settings.Incremental.MinCharsVsMinLength"]</p>
         </div>
         <div class="field">
             <label asp-for="IncrementalDelayMs">@L["Settings.Incremental.DelayMs"]</label>

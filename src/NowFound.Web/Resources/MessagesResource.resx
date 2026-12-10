@@ -579,6 +579,12 @@
   <data name="Log.Settings.SearchCountLimitChanged" xml:space="preserve">
     <value>検索件数の上限を変更: {0}</value>
   </data>
+  <data name="Error.Search.MinLengthRange" xml:space="preserve">
+    <value>検索語の最小文字数は {0}～{1} で指定してください。</value>
+  </data>
+  <data name="Log.Settings.SearchMinLengthChanged" xml:space="preserve">
+    <value>検索語の最小文字数を変更: すべて {0}、ファイル名 {1}、フォルダ名 {2}、拡張子 {3}、オーナー {4}</value>
+  </data>
   <data name="Log.LogExport.Done" xml:space="preserve">
     <value>操作ログをエクスポート（{0}、{1} 行）</value>
   </data>

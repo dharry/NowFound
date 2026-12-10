@@ -231,6 +231,9 @@
   <data name="Settings.Incremental.MinCharsNote" xml:space="preserve">
     <value>Searching starts once at least this many characters are typed ({0} to {1}).</value>
   </data>
+  <data name="Settings.Incremental.MinCharsVsMinLength" xml:space="preserve">
+    <value>If this is smaller than the minimum search term length, a hint asking for more characters is shown while typing.</value>
+  </data>
   <data name="Settings.Incremental.DelayMs" xml:space="preserve">
     <value>Delay (ms)</value>
   </data>
@@ -392,5 +395,20 @@
   </data>
   <data name="Settings.SearchCountLimitNote" xml:space="preserve">
     <value>When a search matches more than this, counting stops and up to this many results are shown from the top without sorting. A smaller value leaves more searches unsorted ({0} to {1}, default {2}).</value>
+  </data>
+  <data name="Settings.Search.Title" xml:space="preserve">
+    <value>Search</value>
+  </data>
+  <data name="Settings.Search.MinLength" xml:space="preserve">
+    <value>Minimum search term length</value>
+  </data>
+  <data name="Settings.Search.MinLengthNote" xml:space="preserve">
+    <value>Searching with short terms is slow, so you can set a minimum length for each type. Shorter terms are not searched. 1 means no limit ({0} to {1}).</value>
+  </data>
+  <data name="Settings.Search.MinLength.Field" xml:space="preserve">
+    <value>Type</value>
+  </data>
+  <data name="Settings.Search.MinLength.Chars" xml:space="preserve">
+    <value>Minimum length</value>
   </data>
 </root>

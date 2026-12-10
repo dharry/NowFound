@@ -24,6 +24,9 @@ public class SystemSetting
     /// </summary>
     public const string SearchCountLimitKey = "SearchCountLimit";
 
+    /// <summary>検索語の最小文字数のキーの接頭辞。後ろに検索の種別名（All, FileName など）を付ける。</summary>
+    public const string SearchMinLengthKeyPrefix = "SearchMinLength.";
+
     /// <summary>新規フォルダの既定の除外パターン（改行区切り）。行が無ければ組み込みの既定値。</summary>
     public const string DefaultExcludePatternsKey = "DefaultExcludePatterns";
 

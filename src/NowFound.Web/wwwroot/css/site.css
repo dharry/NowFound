@@ -243,6 +243,14 @@ button:disabled { opacity: 0.38; cursor: default; box-shadow: none; }
 .field { margin-bottom: 20px; }
 .field label { display: block; margin-bottom: 6px; color: var(--md-on-surface-variant); font-size: 0.8125rem; font-weight: 500; }
 .field p.muted { margin: 4px 0 0; font-size: 0.8125rem; }
+.field .label { display: block; margin-bottom: 6px; color: var(--md-on-surface-variant); font-size: 0.8125rem; font-weight: 500; }
+
+/* システム設定: 検索語の最小文字数の表 */
+.min-length-table { width: auto; margin-top: 8px; }
+.min-length-table tbody th { background: none; color: var(--md-on-surface); font-size: 0.9375rem; font-weight: 400; }
+.min-length-table tbody tr:last-child th { border-bottom: 0; }
+.min-length-table label { display: inline; margin: 0; color: inherit; font-size: inherit; font-weight: inherit; }
+.min-length-table input { width: 6em; }
 
 input[type="text"],
 input[type="email"],

@@ -25,6 +25,10 @@
     {
         <p class="validation-summary" role="alert">@warning</p>
     }
+    @foreach (var hint in Model.Hints)
+    {
+        <p class="notice capped-notice hint-notice" role="status">@hint</p>
+    }
     @if (result.IsTotalCapped)
     {
         <p class="notice capped-notice" role="status">@L[result.IsUnsorted ? "Search.Results.CappedUnsortedNotice" : "Search.Results.CappedNotice", result.TotalCount.ToString("N0")]</p>

@@ -261,6 +261,9 @@
   <data name="Search.Warning.InvalidSize" xml:space="preserve">
     <value>Specify the size as a number of 0 or more. Size conditions with unusable values were ignored.</value>
   </data>
+  <data name="Search.Warning.TooShort" xml:space="preserve">
+    <value>Enter at least {1} characters for {0}.</value>
+  </data>
   <data name="Search.Results.RangeSummaryCapped" xml:space="preserve">
     <value>{1}–{2} of {0}+ results</value>
   </data>

@@ -25,6 +25,7 @@ public class HomeControllerTests
     public HomeControllerTests()
     {
         _adminSettings.Setup(a => a.GetExportAsync(It.IsAny<CancellationToken>())).ReturnsAsync(ExportSettings.Default);
+        _adminSettings.Setup(a => a.GetSearchMinLengthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(SearchMinLengthSettings.Default);
     }
 
     private HomeController CreateController(bool isIncremental = false, bool isAdmin = false, string userId = "test-user")
@@ -182,5 +183,90 @@ public class HomeControllerTests
         // 検索実行および操作ログ記録は抑制されること
         _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Never);
         _logService.Verify(l => l.WriteAsync(It.IsAny<OperationLogEntry>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private void RequireFileNameLength(int minLength) =>
+        _adminSettings.Setup(a => a.GetSearchMinLengthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SearchMinLengthSettings.Default with { FileName = minLength });
+
+    [Fact]
+    public async Task Index_WhenTermIsShorterThanTheMinimum_WarnsAndDoesNotSearchOrLog()
+    {
+        RequireFileNameLength(3);
+        var controller = CreateController();
+        _searchService.Setup(s => s.GetAccessibleFoldersAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _savedSearchService.Setup(s => s.ListAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _adminSettings.Setup(a => a.GetIncrementalSearchAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IncrementalSearchSettings.Default);
+        var model = new SearchViewModel { Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "ab" }] };
+
+        var original = System.Globalization.CultureInfo.CurrentUICulture;
+        System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("ja");
+        try
+        {
+            Assert.IsType<ViewResult>(await controller.Index(model, CancellationToken.None));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = original;
+        }
+
+        Assert.Equal("ファイル名は 3 文字以上で入力してください。", Assert.Single(model.Warnings));
+        Assert.Empty(model.Hints);
+        Assert.Empty(model.Result!.Items);
+        _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        _logService.Verify(l => l.WriteAsync(It.IsAny<OperationLogEntry>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Index_WhenIncrementalTermIsShorterThanTheMinimum_ShowsAHintInsteadOfAWarning()
+    {
+        RequireFileNameLength(3);
+        var controller = CreateController(isIncremental: true);
+        var model = new SearchViewModel { Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "ab" }] };
+
+        var result = await controller.Index(model, CancellationToken.None);
+
+        Assert.IsType<PartialViewResult>(result);
+        Assert.Single(model.Hints);
+        Assert.Empty(model.Warnings);
+        _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Index_WhenTermMeetsTheMinimum_Searches()
+    {
+        RequireFileNameLength(3);
+        var controller = CreateController(isIncremental: true);
+        var model = new SearchViewModel
+        {
+            // 拡張子は制限なしなので 2 文字でもよい。
+            Conditions =
+            [
+                new SearchCondition { Field = SearchField.FileName, Text = "abc" },
+                new SearchCondition { Field = SearchField.Extension, Text = "js" },
+            ],
+        };
+
+        await controller.Index(model, CancellationToken.None);
+
+        Assert.Empty(model.Hints);
+        _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Export_WhenTermIsShorterThanTheMinimum_IsRejected()
+    {
+        RequireFileNameLength(3);
+        var controller = CreateController(isAdmin: true);
+        var model = new SearchViewModel { Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "ab" }] };
+
+        var result = await controller.Export(model, ct: CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        _searchService.Verify(
+            s => s.ExportAsync(It.IsAny<SearchRequest>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

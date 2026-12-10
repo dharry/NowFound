@@ -579,6 +579,12 @@
   <data name="Log.Settings.SearchCountLimitChanged" xml:space="preserve">
     <value>Changed the search result limit: {0}</value>
   </data>
+  <data name="Error.Search.MinLengthRange" xml:space="preserve">
+    <value>The minimum search term length must be between {0} and {1}.</value>
+  </data>
+  <data name="Log.Settings.SearchMinLengthChanged" xml:space="preserve">
+    <value>Changed the minimum search term length: all {0}, file name {1}, folder name {2}, extension {3}, owner {4}</value>
+  </data>
   <data name="Log.LogExport.Done" xml:space="preserve">
     <value>Exported operation logs ({0}, {1} rows)</value>
   </data>

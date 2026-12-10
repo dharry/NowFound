@@ -231,6 +231,9 @@
   <data name="Settings.Incremental.MinCharsNote" xml:space="preserve">
     <value>この文字数以上を入力すると検索を始めます（{0}～{1}）。</value>
   </data>
+  <data name="Settings.Incremental.MinCharsVsMinLength" xml:space="preserve">
+    <value>検索語の最小文字数より小さいと、入力の途中で「何文字以上で入力してください」という案内が表示されます。</value>
+  </data>
   <data name="Settings.Incremental.DelayMs" xml:space="preserve">
     <value>待ち時間（ミリ秒）</value>
   </data>
@@ -392,5 +395,20 @@
   </data>
   <data name="Settings.SearchCountLimitNote" xml:space="preserve">
     <value>ヒットがこの件数を超えると、件数を数えるのをやめ、並べ替えをせずに先頭からこの件数までを表示します。小さくすると並べ替えできない検索が増えます（{0}～{1}、既定 {2}）。</value>
+  </data>
+  <data name="Settings.Search.Title" xml:space="preserve">
+    <value>検索</value>
+  </data>
+  <data name="Settings.Search.MinLength" xml:space="preserve">
+    <value>検索語の最小文字数</value>
+  </data>
+  <data name="Settings.Search.MinLengthNote" xml:space="preserve">
+    <value>短い語での検索は重くなるため、種別ごとに最小文字数を設定できます。これより短い語では検索しません。1 は制限なし（{0}～{1}）。</value>
+  </data>
+  <data name="Settings.Search.MinLength.Field" xml:space="preserve">
+    <value>種別</value>
+  </data>
+  <data name="Settings.Search.MinLength.Chars" xml:space="preserve">
+    <value>最小文字数</value>
   </data>
 </root>

@@ -261,6 +261,9 @@
   <data name="Search.Warning.InvalidSize" xml:space="preserve">
     <value>サイズは 0 以上の数値で指定してください。使えない値のサイズ条件は無視しました。</value>
   </data>
+  <data name="Search.Warning.TooShort" xml:space="preserve">
+    <value>{0}は {1} 文字以上で入力してください。</value>
+  </data>
   <data name="Search.Results.RangeSummaryCapped" xml:space="preserve">
     <value>{0} 件以上のうち {1}～{2} 件</value>
   </data>

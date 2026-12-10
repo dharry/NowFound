@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
 using NowFound.Application;
 using NowFound.Application.FileKinds;
+using NowFound.Application.Search;
 using NowFound.Application.Settings;
 using NowFound.Application.Users;
 using NowFound.Domain;
@@ -30,12 +31,18 @@ public class SettingsController(
     {
         var incremental = await settings.GetIncrementalSearchAsync(ct);
         var export = await settings.GetExportAsync(ct);
+        var minLength = await settings.GetSearchMinLengthAsync(ct);
         return View(new PageSizeViewModel
         {
             PageSize = await settings.GetDefaultPageSizeAsync(ct),
             LogPageSize = await settings.GetLogPageSizeAsync(ct),
             AdminListPageSize = await settings.GetAdminListPageSizeAsync(ct),
             SearchCountLimit = await settings.GetSearchCountLimitAsync(ct),
+            MinLengthAll = minLength.All,
+            MinLengthFileName = minLength.FileName,
+            MinLengthFolderName = minLength.FolderName,
+            MinLengthExtension = minLength.Extension,
+            MinLengthOwner = minLength.Owner,
             IncrementalEnabled = incremental.Enabled,
             IncrementalMinChars = incremental.MinChars,
             IncrementalDelayMs = incremental.DelayMs,
@@ -65,6 +72,17 @@ public class SettingsController(
             result = await settings.SetSearchCountLimitAsync(countLimit, ct);
         }
 
+        // 最小文字数は 5 項目そろって送られたときだけ保存する（古いフォームなど、欄がない送信では変えない）。
+        var minLengthChanged = false;
+        if (result.Succeeded
+            && model is { MinLengthAll: { } all, MinLengthFileName: { } fileName, MinLengthFolderName: { } folderName,
+                MinLengthExtension: { } extension, MinLengthOwner: { } owner })
+        {
+            var minLength = new SearchMinLengthSettings(all, fileName, folderName, extension, owner);
+            minLengthChanged = minLength != await settings.GetSearchMinLengthAsync(ct);
+            result = await settings.SetSearchMinLengthAsync(minLength, ct);
+        }
+
         if (result.Succeeded && model.IncrementalMinChars is { } minChars && model.IncrementalDelayMs is { } delayMs)
         {
             result = await settings.SetIncrementalSearchAsync(
@@ -90,6 +108,16 @@ public class SettingsController(
                 await requestLogger.LogAsync(
                     OperationType.AdminChange,
                     new LocalizedMessage("Log.Settings.SearchCountLimitChanged", await settings.GetSearchCountLimitAsync(ct)));
+            }
+
+            if (minLengthChanged)
+            {
+                var minLength = await settings.GetSearchMinLengthAsync(ct);
+                await requestLogger.LogAsync(
+                    OperationType.AdminChange,
+                    new LocalizedMessage(
+                        "Log.Settings.SearchMinLengthChanged",
+                        minLength.All, minLength.FileName, minLength.FolderName, minLength.Extension, minLength.Owner));
             }
 
             if (model.IncrementalMinChars is not null && model.IncrementalDelayMs is not null)

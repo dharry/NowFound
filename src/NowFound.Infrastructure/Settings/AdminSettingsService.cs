@@ -329,6 +329,44 @@ public class AdminSettingsService(AppDbContext db) : IAdminSettingsService
         return OperationResult.Success;
     }
 
+    private static string MinLengthKey(SearchField field) => SystemSetting.SearchMinLengthKeyPrefix + field;
+
+    public async Task<SearchMinLengthSettings> GetSearchMinLengthAsync(CancellationToken ct = default)
+    {
+        string[] keys = [.. SearchMinLengthSettings.Fields.Select(MinLengthKey)];
+        var values = await db.SystemSettings.AsNoTracking()
+            .Where(s => keys.Contains(s.Key))
+            .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
+
+        // 未設定、または DB が手で書き換えられて範囲外になっている種別は、制限なしとして扱う。
+        int Value(SearchField field) =>
+            values.TryGetValue(MinLengthKey(field), out var text)
+            && int.TryParse(text, CultureInfo.InvariantCulture, out var length)
+            && length is >= SearchMinLengthSettings.Min and <= SearchMinLengthSettings.Max
+                ? length
+                : SearchMinLengthSettings.Min;
+
+        return new SearchMinLengthSettings(
+            Value(SearchField.All), Value(SearchField.FileName), Value(SearchField.FolderName),
+            Value(SearchField.Extension), Value(SearchField.Owner));
+    }
+
+    public async Task<OperationResult> SetSearchMinLengthAsync(SearchMinLengthSettings settings, CancellationToken ct = default)
+    {
+        if (!settings.IsValid)
+        {
+            return OperationResult.Failure("Error.Search.MinLengthRange", SearchMinLengthSettings.Min, SearchMinLengthSettings.Max);
+        }
+
+        foreach (var field in SearchMinLengthSettings.Fields)
+        {
+            await SetValueAsync(MinLengthKey(field), settings.For(field).ToString(CultureInfo.InvariantCulture), ct);
+        }
+
+        await db.SaveChangesAsync(ct);
+        return OperationResult.Success;
+    }
+
     public async Task<IncrementalSearchSettings> GetIncrementalSearchAsync(CancellationToken ct = default)
     {
         string[] keys =

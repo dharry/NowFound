@@ -103,6 +103,21 @@ public class PageSizeViewModel
     /// <summary>検索のヒット件数を数える上限。超えると並べ替えをせずに先頭から表示する。</summary>
     public int? SearchCountLimit { get; set; }
 
+    /// <summary>検索語の最小文字数（すべて）。1 は制限なし。</summary>
+    public int? MinLengthAll { get; set; }
+
+    /// <summary>検索語の最小文字数（ファイル名）。</summary>
+    public int? MinLengthFileName { get; set; }
+
+    /// <summary>検索語の最小文字数（フォルダ名）。</summary>
+    public int? MinLengthFolderName { get; set; }
+
+    /// <summary>検索語の最小文字数（拡張子）。</summary>
+    public int? MinLengthExtension { get; set; }
+
+    /// <summary>検索語の最小文字数（オーナー）。</summary>
+    public int? MinLengthOwner { get; set; }
+
     /// <summary>インクリメンタルサーチを使うか。</summary>
     public bool IncrementalEnabled { get; set; }
 

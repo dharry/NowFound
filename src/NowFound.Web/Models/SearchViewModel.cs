@@ -57,6 +57,10 @@ public class SearchViewModel : SearchQueryInput
     [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
     public List<string> Warnings { get; set; } = [];
 
+    /// <summary>入力途中（インクリメンタルサーチ）で検索しなかった理由など、警告にはしない案内。</summary>
+    [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
+    public List<string> Hints { get; set; } = [];
+
     /// <summary>指定フォルダが存在しない、またはアクセス権がない。</summary>
     public bool FolderUnavailable { get; set; }
 

@@ -89,6 +89,11 @@ public interface IAdminSettingsService
 
     Task<OperationResult> SetSearchCountLimitAsync(int limit, CancellationToken ct = default);
 
+    /// <summary>検索語の最小文字数。未設定・範囲外の種別は制限なし（1）になる。</summary>
+    Task<Search.SearchMinLengthSettings> GetSearchMinLengthAsync(CancellationToken ct = default);
+
+    Task<OperationResult> SetSearchMinLengthAsync(Search.SearchMinLengthSettings settings, CancellationToken ct = default);
+
     /// <summary>インクリメンタルサーチの設定。未設定・範囲外の値は既定値になる。</summary>
     Task<IncrementalSearchSettings> GetIncrementalSearchAsync(CancellationToken ct = default);
 

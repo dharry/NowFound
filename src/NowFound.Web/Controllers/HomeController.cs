@@ -40,16 +40,21 @@ public class HomeController(
             model.Warnings.Add(localizer["Search.Warning.InvalidSize"].Value);
         }
 
+        var isIncremental = Request.Headers.ContainsKey(IncrementalHeader);
         var nonEmptyConditions = model.Conditions.Where(c => !c.IsEmpty).ToList();
         var hasValidationError = !ValidateQuery(model, nonEmptyConditions);
+
+        // 短すぎる検索語は検索しない。入力途中のインクリメンタルサーチでは、警告ではなく案内にする。
+        if (!hasValidationError && !await CheckMinLengthAsync(isIncremental ? model.Hints : model.Warnings, nonEmptyConditions, ct))
+        {
+            hasValidationError = true;
+        }
 
         model.Conditions = nonEmptyConditions;
         if (model.Conditions.Count == 0)
         {
             model.Conditions.Add(new SearchCondition());
         }
-
-        var isIncremental = Request.Headers.ContainsKey(IncrementalHeader);
 
         // 管理者は常にエクスポートできる。一般ユーザーは管理者の設定で許可されている場合のみ。
         model.CanExport = IsAdmin || (await adminSettings.GetExportAsync(ct)).AllowAllUsers;
@@ -135,6 +140,20 @@ public class HomeController(
     }
 
     /// <summary>
+    /// 管理者が設定した検索語の最小文字数を満たすか。満たさない種別ごとに案内を messages に積み、あれば false を返す。
+    /// </summary>
+    private async Task<bool> CheckMinLengthAsync(List<string> messages, IReadOnlyList<SearchCondition> conditions, CancellationToken ct)
+    {
+        var tooShort = (await adminSettings.GetSearchMinLengthAsync(ct)).FindTooShort(conditions);
+        foreach (var (field, minLength) in tooShort)
+        {
+            messages.Add(localizer["Search.Warning.TooShort", localizer[$"Search.Field.{field}"].Value, minLength].Value);
+        }
+
+        return tooShort.Count == 0;
+    }
+
+    /// <summary>
     /// 検索結果を CSV / TSV でダウンロードさせる。ページ送りなしで全件（設定の上限まで）を、メモリに溜めずに流す。
     /// 権限・条件は検索画面と同じ。
     /// </summary>
@@ -154,7 +173,8 @@ public class HomeController(
         var conditions = model.Conditions.Where(c => !c.IsEmpty).ToList();
         if ((ModelState.TryGetValue(nameof(format), out var formatState) && formatState.Errors.Count > 0)
             || (ModelState.TryGetValue(nameof(encoding), out var encodingState) && encodingState.Errors.Count > 0)
-            || !Enum.IsDefined(format) || !Enum.IsDefined(encoding) || !ValidateQuery(model, conditions))
+            || !Enum.IsDefined(format) || !Enum.IsDefined(encoding) || !ValidateQuery(model, conditions)
+            || !await CheckMinLengthAsync(model.Warnings, conditions, ct))
         {
             return BadRequest(string.Join(' ', model.Warnings.DefaultIfEmpty(this.Translate("Error.SavedSearch.InvalidCondition"))));
         }
