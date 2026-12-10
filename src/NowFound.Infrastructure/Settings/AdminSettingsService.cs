@@ -306,6 +306,29 @@ public class AdminSettingsService(AppDbContext db) : IAdminSettingsService
         return OperationResult.Success;
     }
 
+    public async Task<int> GetSearchCountLimitAsync(CancellationToken ct = default)
+    {
+        var value = await db.SystemSettings.AsNoTracking()
+            .Where(s => s.Key == SystemSetting.SearchCountLimitKey).Select(s => s.Value).SingleOrDefaultAsync(ct);
+
+        // DB が手で書き換えられて範囲外になっていても、検索が壊れないようにする。
+        return int.TryParse(value, CultureInfo.InvariantCulture, out var limit) && SearchLimits.IsValidCountLimit(limit)
+            ? limit
+            : SearchLimits.CountLimit;
+    }
+
+    public async Task<OperationResult> SetSearchCountLimitAsync(int limit, CancellationToken ct = default)
+    {
+        if (!SearchLimits.IsValidCountLimit(limit))
+        {
+            return OperationResult.Failure("Error.Search.CountLimitRange", SearchLimits.CountLimitMin, SearchLimits.CountLimitMax);
+        }
+
+        await SetValueAsync(SystemSetting.SearchCountLimitKey, limit.ToString(CultureInfo.InvariantCulture), ct);
+        await db.SaveChangesAsync(ct);
+        return OperationResult.Success;
+    }
+
     public async Task<IncrementalSearchSettings> GetIncrementalSearchAsync(CancellationToken ct = default)
     {
         string[] keys =

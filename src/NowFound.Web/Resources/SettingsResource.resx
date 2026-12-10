@@ -387,4 +387,10 @@
   <data name="Settings.Export.MaxRowsNote" xml:space="preserve">
     <value>この件数を超える分は書き出されません（{0}～{1}）。</value>
   </data>
+  <data name="Settings.SearchCountLimit" xml:space="preserve">
+    <value>検索件数の上限</value>
+  </data>
+  <data name="Settings.SearchCountLimitNote" xml:space="preserve">
+    <value>ヒットがこの件数を超えると、件数を数えるのをやめ、並べ替えをせずに先頭からこの件数までを表示します。小さくすると並べ替えできない検索が増えます（{0}～{1}、既定 {2}）。</value>
+  </data>
 </root>

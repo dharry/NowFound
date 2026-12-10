@@ -387,4 +387,10 @@
   <data name="Settings.Export.MaxRowsNote" xml:space="preserve">
     <value>Rows beyond this number are not written ({0} to {1}).</value>
   </data>
+  <data name="Settings.SearchCountLimit" xml:space="preserve">
+    <value>Search result limit</value>
+  </data>
+  <data name="Settings.SearchCountLimitNote" xml:space="preserve">
+    <value>When a search matches more than this, counting stops and up to this many results are shown from the top without sorting. A smaller value leaves more searches unsorted ({0} to {1}, default {2}).</value>
+  </data>
 </root>

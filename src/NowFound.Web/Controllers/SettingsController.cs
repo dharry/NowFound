@@ -35,6 +35,7 @@ public class SettingsController(
             PageSize = await settings.GetDefaultPageSizeAsync(ct),
             LogPageSize = await settings.GetLogPageSizeAsync(ct),
             AdminListPageSize = await settings.GetAdminListPageSizeAsync(ct),
+            SearchCountLimit = await settings.GetSearchCountLimitAsync(ct),
             IncrementalEnabled = incremental.Enabled,
             IncrementalMinChars = incremental.MinChars,
             IncrementalDelayMs = incremental.DelayMs,
@@ -57,6 +58,13 @@ public class SettingsController(
             result = await settings.SetAdminListPageSizeAsync(adminListPageSize, ct);
         }
 
+        var countLimitChanged = false;
+        if (result.Succeeded && model.SearchCountLimit is { } countLimit)
+        {
+            countLimitChanged = countLimit != await settings.GetSearchCountLimitAsync(ct);
+            result = await settings.SetSearchCountLimitAsync(countLimit, ct);
+        }
+
         if (result.Succeeded && model.IncrementalMinChars is { } minChars && model.IncrementalDelayMs is { } delayMs)
         {
             result = await settings.SetIncrementalSearchAsync(
@@ -77,6 +85,13 @@ public class SettingsController(
                     model.PageSize,
                     await settings.GetLogPageSizeAsync(ct),
                     await settings.GetAdminListPageSizeAsync(ct)));
+            if (countLimitChanged)
+            {
+                await requestLogger.LogAsync(
+                    OperationType.AdminChange,
+                    new LocalizedMessage("Log.Settings.SearchCountLimitChanged", await settings.GetSearchCountLimitAsync(ct)));
+            }
+
             if (model.IncrementalMinChars is not null && model.IncrementalDelayMs is not null)
             {
                 var incremental = await settings.GetIncrementalSearchAsync(ct);

@@ -19,6 +19,11 @@ public class SystemSetting
     /// <summary>管理画面の一覧と、ブックマークのページサイズの既定値（ブックマークはユーザー設定で変更できる）。</summary>
     public const int DefaultListPageSize = 50;
 
+    /// <summary>
+    /// 検索のヒット件数を数える上限。これを超えると件数を数えるのをやめ、並べ替えをせずに先頭から表示する。
+    /// </summary>
+    public const string SearchCountLimitKey = "SearchCountLimit";
+
     /// <summary>新規フォルダの既定の除外パターン（改行区切り）。行が無ければ組み込みの既定値。</summary>
     public const string DefaultExcludePatternsKey = "DefaultExcludePatterns";
 

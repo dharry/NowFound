@@ -100,6 +100,9 @@ public class PageSizeViewModel
     /// <summary>ユーザー管理・グループ管理・検索対象フォルダの一覧のページサイズ。</summary>
     public int? AdminListPageSize { get; set; }
 
+    /// <summary>検索のヒット件数を数える上限。超えると並べ替えをせずに先頭から表示する。</summary>
+    public int? SearchCountLimit { get; set; }
+
     /// <summary>インクリメンタルサーチを使うか。</summary>
     public bool IncrementalEnabled { get; set; }
 

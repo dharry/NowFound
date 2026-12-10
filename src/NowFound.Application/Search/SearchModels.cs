@@ -153,8 +153,17 @@ public static class SearchLimits
     /// <summary>
     /// 件数を数える上限。これを超えるヒットは「上限以上」として扱い、全件は数えない。
     /// 大量データ（数百万件）でヒット件数の集計が全件走査になるのを避けるため。ページ送りもこの件数までに限る。
+    /// 管理者の設定で変更でき、これは未設定のときの既定値。
     /// </summary>
     public const int CountLimit = 10_000;
+
+    /// <summary>設定できる上限の最小値。小さすぎると、少し広い検索がすべて並べ替えなしになる。</summary>
+    public const int CountLimitMin = 1_000;
+
+    /// <summary>設定できる上限の最大値。大きすぎると、上限内の検索で全ヒットの結合・並べ替えが重くなる。</summary>
+    public const int CountLimitMax = 100_000;
+
+    public static bool IsValidCountLimit(int limit) => limit is >= CountLimitMin and <= CountLimitMax;
 }
 
 /// <param name="TotalCount">ヒット件数。<paramref name="IsTotalCapped"/> のときは上限値（実際はそれ以上）。</param>

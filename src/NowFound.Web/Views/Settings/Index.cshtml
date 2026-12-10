@@ -1,4 +1,5 @@
 @using Microsoft.Extensions.Localization
+@using NowFound.Application.Search
 @using NowFound.Application.Settings
 @using NowFound.Web.Resources
 @inject IStringLocalizer<SettingsResource> L
@@ -28,6 +29,11 @@
             <label asp-for="AdminListPageSize">@L["Settings.AdminListPageSize"]</label>
             <input asp-for="AdminListPageSize" type="number" min="1" max="10000" required />
             <p class="muted">@L["Settings.AdminListPageSizeNote"]</p>
+        </div>
+        <div class="field">
+            <label asp-for="SearchCountLimit">@L["Settings.SearchCountLimit"]</label>
+            <input asp-for="SearchCountLimit" type="number" min="@SearchLimits.CountLimitMin" max="@SearchLimits.CountLimitMax" step="1000" required />
+            <p class="muted">@L["Settings.SearchCountLimitNote", SearchLimits.CountLimitMin.ToString("N0"), SearchLimits.CountLimitMax.ToString("N0"), SearchLimits.CountLimit.ToString("N0")]</p>
         </div>
         <h2>@L["Settings.Incremental.Title"]</h2>
         <p class="muted">@L["Settings.Incremental.Note"]</p>

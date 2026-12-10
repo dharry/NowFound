@@ -81,6 +81,14 @@ public interface IAdminSettingsService
 
     Task<OperationResult> SetAdminListPageSizeAsync(int pageSize, CancellationToken ct = default);
 
+    /// <summary>
+    /// 検索のヒット件数を数える上限（<see cref="Search.SearchLimits"/>）。未設定・範囲外の値は既定値
+    /// <see cref="Search.SearchLimits.CountLimit"/> になる。
+    /// </summary>
+    Task<int> GetSearchCountLimitAsync(CancellationToken ct = default);
+
+    Task<OperationResult> SetSearchCountLimitAsync(int limit, CancellationToken ct = default);
+
     /// <summary>インクリメンタルサーチの設定。未設定・範囲外の値は既定値になる。</summary>
     Task<IncrementalSearchSettings> GetIncrementalSearchAsync(CancellationToken ct = default);
 

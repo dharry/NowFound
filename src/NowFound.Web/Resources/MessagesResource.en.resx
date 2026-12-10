@@ -573,6 +573,12 @@
   <data name="Log.Settings.ExportChanged" xml:space="preserve">
     <value>Changed export settings: {0} (max rows: {1})</value>
   </data>
+  <data name="Error.Search.CountLimitRange" xml:space="preserve">
+    <value>The search result limit must be between {0} and {1}.</value>
+  </data>
+  <data name="Log.Settings.SearchCountLimitChanged" xml:space="preserve">
+    <value>Changed the search result limit: {0}</value>
+  </data>
   <data name="Log.LogExport.Done" xml:space="preserve">
     <value>Exported operation logs ({0}, {1} rows)</value>
   </data>

@@ -460,14 +460,47 @@ public sealed class SearchServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Count_DefaultLimit_IsSearchLimitsCountLimit()
+    public async Task Count_DefaultLimit_ComesFromTheAdminSetting()
     {
-        Assert.Equal(SearchLimits.CountLimit, CappedService(SearchLimits.CountLimit).CountLimit);
+        // 差し替えがなければ管理者の設定（未設定なら既定値）を使う。
+        Assert.Null(((SearchService)_search).CountLimit);
         var page = await _search.SearchAsync(
             new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
 
         Assert.False(page.IsTotalCapped);
         Assert.Equal(7, page.TotalCount);
+    }
+
+    [Fact]
+    public async Task Count_UsesTheConfiguredLimit_AndFollowsChanges()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var settings = _scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
+        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        var directoryId = await filesDb.Directories.Where(d => d.SearchFolderId == _folderId && d.Path == Root)
+            .Select(d => d.Id).SingleAsync(ct);
+        var now = DateTime.UtcNow;
+        filesDb.Files.AddRange(Enumerable.Range(0, SearchLimits.CountLimitMin).Select(i => new FileEntry
+        {
+            SearchFolderId = _folderId, DirectoryId = directoryId, Name = $"bulk{i:D4}.dat", Extension = "dat", Size = 1,
+            ModifiedAt = now, CreatedAt = now,
+        }));
+        await filesDb.SaveChangesAsync(ct);
+        var request = new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1);
+
+        // 7 + 1,000 件ヒットする。上限 1,000 なら打ち切り・並べ替えなし。
+        Assert.True((await settings.SetSearchCountLimitAsync(SearchLimits.CountLimitMin, ct)).Succeeded);
+        var capped = await _search.SearchAsync(request, ct);
+        Assert.True(capped.IsTotalCapped);
+        Assert.True(capped.IsUnsorted);
+        Assert.Equal(SearchLimits.CountLimitMin, capped.TotalCount);
+
+        // 上限を上げると、同じ検索が全件数えられて並べ替えられる。
+        Assert.True((await settings.SetSearchCountLimitAsync(2_000, ct)).Succeeded);
+        var full = await _search.SearchAsync(request, ct);
+        Assert.False(full.IsTotalCapped);
+        Assert.False(full.IsUnsorted);
+        Assert.Equal(SearchLimits.CountLimitMin + 7, full.TotalCount);
     }
 
     [Fact]

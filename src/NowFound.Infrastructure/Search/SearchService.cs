@@ -15,8 +15,11 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// <summary>FTS5 trigram は 3 文字以上でのみ使える。</summary>
     private const int MinFtsLength = 3;
 
-    /// <summary>件数を数える上限（既定は <see cref="SearchLimits.CountLimit"/>）。テストで小さくできるよう init で差し替え可能にする。</summary>
-    public int CountLimit { get; init; } = SearchLimits.CountLimit;
+    /// <summary>
+    /// 件数を数える上限の差し替え。null（既定）なら管理者の設定（<see cref="IAdminSettingsService.GetSearchCountLimitAsync"/>）を使う。
+    /// テストで設定の範囲外（小さい値）にできるよう init で指定できる。
+    /// </summary>
+    public int? CountLimit { get; init; }
 
     public async Task<IReadOnlyList<AccessibleFolder>> GetAccessibleFoldersAsync(
         string userId, bool isAdmin, CancellationToken ct = default) =>
@@ -303,7 +306,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         var query = prepared.Query;
 
         // 全件は数えず、上限 + 1 件まで数えて「上限を超えたか」だけを判定する（数百万件ヒットでも上限件数で打ち切る）。
-        var limit = Math.Max(1, CountLimit);
+        var limit = Math.Max(1, CountLimit ?? await settings.GetSearchCountLimitAsync(ct));
         var counted = await query.Take(limit + 1).CountAsync(ct);
         var capped = counted > limit;
         var total = capped ? limit : counted;
