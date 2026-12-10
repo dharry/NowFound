@@ -172,6 +172,21 @@ public sealed class IncrementalSearchFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task SearchResults_ShowElapsedTime_InFullPageAndIncrementalFragment()
+    {
+        var admin = await AdminAsync();
+        const string url = "/?Conditions[0].Field=FileName&Conditions[0].Text=abc";
+
+        var full = await BodyAsync(await admin.GetAsync(url, TestContext.Current.CancellationToken));
+        Assert.Contains("class=\"search-elapsed\"", full);
+
+        using var incremental = new HttpRequestMessage(HttpMethod.Get, url);
+        incremental.Headers.Add(Web.Controllers.HomeController.IncrementalHeader, "1");
+        var fragment = await BodyAsync(await admin.SendAsync(incremental, TestContext.Current.CancellationToken));
+        Assert.Contains("class=\"search-elapsed\"", fragment);
+    }
+
+    [Fact]
     public async Task IncrementalRequests_WhenValidationError_ReturnsPartialViewWithWarnings()
     {
         var admin = await AdminAsync();

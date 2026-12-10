@@ -459,6 +459,10 @@ table.hide-col-ip [data-col="ip"] {
 .results-toolbar .export-form { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
 .results-toolbar .export-form select { width: auto; }
 .results-toolbar .summary { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.results-toolbar .search-elapsed {
+  color: var(--md-on-surface-variant);
+  font-size: 0.875rem;
+}
 .results-toolbar .page-size-info {
   color: var(--md-on-surface-variant);
   font-size: 0.875rem;

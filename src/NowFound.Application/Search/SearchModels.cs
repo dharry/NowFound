@@ -172,13 +172,15 @@ public static class SearchLimits
 /// 指定の並べ替えを行わず、格納順（Id 順）の先頭から返した。ヒット件数が上限を超えるあいまいな検索で、
 /// 全ヒットの結合・並べ替えを避けるため。
 /// </param>
+/// <param name="Elapsed">検索（件数の集計と該当ページの取得）にかかった時間。検索を実行していないときは null。</param>
 public sealed record SearchPage(
     IReadOnlyList<SearchResultItem> Items,
     int Page,
     int PageSize,
     int TotalCount,
     bool IsTotalCapped = false,
-    bool IsUnsorted = false)
+    bool IsUnsorted = false,
+    TimeSpan? Elapsed = null)
 {
     public int TotalPages => PageSize <= 0 ? 0 : (int)Math.Ceiling(TotalCount / (double)PageSize);
 }

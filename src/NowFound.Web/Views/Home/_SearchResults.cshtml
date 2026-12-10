@@ -43,6 +43,10 @@
                     (<a asp-controller="Account" asp-action="Preferences" asp-fragment="PageSize" title="@L["Search.PageSize.Title"]">@L["Search.PageSize", result.PageSize]</a>)
                 </span>
             }
+            @if (result.Elapsed is { } elapsed)
+            {
+                <span class="search-elapsed" aria-hidden="true">@L["Search.Results.Elapsed", NowFound.Web.Services.SearchElapsedFormatter.Format(elapsed)]</span>
+            }
         </span>
         <partial name="_Pager" model="pager" />
         @if (Model.CanExport)

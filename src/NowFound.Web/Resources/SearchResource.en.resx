@@ -156,6 +156,9 @@
   <data name="Search.Public" xml:space="preserve">
     <value>Public</value>
   </data>
+  <data name="Search.Results.Elapsed" xml:space="preserve">
+    <value>({0} s)</value>
+  </data>
   <data name="Search.Results.Count" xml:space="preserve">
     <value>{0} results</value>
   </data>

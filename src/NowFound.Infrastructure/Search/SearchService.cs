@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
@@ -293,6 +294,13 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     }
 
     public async Task<SearchPage> SearchAsync(SearchRequest request, CancellationToken ct = default)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var result = await SearchCoreAsync(request, ct);
+        return result with { Elapsed = Stopwatch.GetElapsedTime(started) };
+    }
+
+    private async Task<SearchPage> SearchCoreAsync(SearchRequest request, CancellationToken ct)
     {
         var pageSize = await ResolvePageSizeAsync(request.UserId, ct);
         var page = Math.Max(1, request.Page);

@@ -78,6 +78,18 @@ public sealed class SearchServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Search_ReportsElapsedTime_ForHitsAndForNoHits()
+    {
+        var hit = await _search.SearchAsync(new SearchRequest(_adminId, true, [C(SearchField.FileName, "report")], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+        var none = await _search.SearchAsync(new SearchRequest(_adminId, true, [C(SearchField.FileName, "no-such-file-zzz")], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+
+        Assert.NotNull(hit.Elapsed);
+        Assert.True(hit.Elapsed > TimeSpan.Zero);
+        Assert.Equal(0, none.TotalCount);
+        Assert.NotNull(none.Elapsed);
+    }
+
+    [Fact]
     public async Task Admin_NoConditions_SeesAllFolders()
     {
         Assert.Equal(7, (await NamesAsync(_adminId, true, SearchOperator.And)).Count);
