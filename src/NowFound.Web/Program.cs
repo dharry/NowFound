@@ -106,38 +106,10 @@ builder.Services.ConfigureApplicationCookie(options =>
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    var knownProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
-    var knownNetworks = builder.Configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [];
-
-    if (knownProxies.Length > 0 || knownNetworks.Length > 0)
-    {
-        options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.All;
-        options.KnownProxies.Clear();
-        options.KnownIPNetworks.Clear();
-
-        foreach (var proxy in knownProxies)
-        {
-            if (System.Net.IPAddress.TryParse(proxy, out var ip))
-            {
-                options.KnownProxies.Add(ip);
-            }
-        }
-
-        foreach (var network in knownNetworks)
-        {
-            if (System.Net.IPNetwork.TryParse(network, out var parsedNetwork))
-            {
-                options.KnownIPNetworks.Add(parsedNetwork);
-            }
-        }
-    }
-    else
-    {
-        // 信頼するプロキシまたはネットワークが明示されていない場合は、転送ヘッダーを無効化する。
-        // （KnownProxies/Networks が空の状態で ForwardedHeaders.All を設定すると、
-        // 任意の直接接続クライアントからの X-Forwarded-* が無条件に信頼されてしまうため）
-        options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.None;
-    }
+    ForwardedHeadersSetup.Apply(
+        options,
+        builder.Configuration.GetSection(ForwardedHeadersSetup.ProxiesKey).Get<string[]>(),
+        builder.Configuration.GetSection(ForwardedHeadersSetup.NetworksKey).Get<string[]>());
 });
 
 builder.Services.Configure<Microsoft.Extensions.WebEncoders.WebEncoderOptions>(options =>

@@ -42,6 +42,17 @@ public sealed class ForwardedHeadersTests : IDisposable
     }
 
     [Fact]
+    public void WhenEveryConfiguredProxyIsInvalid_StartupFailsInsteadOfTrustingAnySource()
+    {
+        using var factory = _defaultFactory.WithWebHostBuilder(builder =>
+            builder.UseSetting("ForwardedHeaders:KnownProxies:0", "not-an-ip"));
+
+        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        Assert.Contains("ForwardedHeaders:KnownProxies:0", ex.ToString());
+    }
+
+    [Fact]
     public async Task WhenNoProxiesConfigured_XForwardedForHeader_IsNotTrusted()
     {
         var client = _defaultFactory.CreateBrowserLikeClient();
