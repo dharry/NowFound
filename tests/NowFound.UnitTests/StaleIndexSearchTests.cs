@@ -85,7 +85,7 @@ public sealed class StaleIndexSearchTests : IAsyncLifetime
         }
 
         return single.Items.Count == 0 && single.NotIndexed
-            && cross.Items.Count == 0 && cross.NotIndexedFolders.Count == 1
+            && cross.Items.Count == 0 && cross.NotIndexedFolders?.Count == 1
             && tree.Count == 0 && exported.Count == 0;
     }
 
@@ -131,10 +131,8 @@ public sealed class StaleIndexSearchTests : IAsyncLifetime
     [Fact]
     public async Task ChangingExcludeSettings_HidesTheIndexUntilReindexed()
     {
-        await _settings.SaveFolderAsync(new FolderEdit
-        {
-            Id = _folderId, Name = "F", Path = _oldRoot, ExcludePatterns = ["*.log"],
-        });
+        await _settings.SaveFolderAsync(
+            new FolderEdit { Id = _folderId, Name = "F", Path = _oldRoot, ExcludePatterns = ["*.log"] }, TestContext.Current.CancellationToken);
 
         Assert.True(await NothingFromOldIndexAsync());
         await IndexAsync();
@@ -144,7 +142,7 @@ public sealed class StaleIndexSearchTests : IAsyncLifetime
     [Fact]
     public async Task RenamingTheFolder_DoesNotHideTheIndex()
     {
-        await _settings.SaveFolderAsync(new FolderEdit { Id = _folderId, Name = "Renamed", Path = _oldRoot });
+        await _settings.SaveFolderAsync(new FolderEdit { Id = _folderId, Name = "Renamed", Path = _oldRoot }, TestContext.Current.CancellationToken);
 
         Assert.Single((await _search.SearchAsync(Request(_folderId), TestContext.Current.CancellationToken)).Items);
     }

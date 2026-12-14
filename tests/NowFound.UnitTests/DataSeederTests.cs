@@ -32,7 +32,7 @@ public class DataSeederTests
         var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
         var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
 
-        await DataSeeder.SeedAsync(users, roles, scope.ServiceProvider.GetRequiredService<AppDbContext>());
+        await DataSeeder.SeedAsync(users, roles, scope.ServiceProvider.GetRequiredService<AppDbContext>(), TestContext.Current.CancellationToken);
 
         Assert.Single(users.Users.Where(u => u.Email == DataSeeder.AdminEmail));
         Assert.Equal(AppRoles.All.Count, roles.Roles.Count());
@@ -54,7 +54,7 @@ public class DataSeederTests
         await users.AddToRoleAsync(other, AppRoles.Admin);
         Assert.True((await users.DeleteAsync((await users.FindByEmailAsync(DataSeeder.AdminEmail))!)).Succeeded);
 
-        await DataSeeder.SeedAsync(users, roles, db);
+        await DataSeeder.SeedAsync(users, roles, db, TestContext.Current.CancellationToken);
 
         Assert.Null(await users.FindByEmailAsync(DataSeeder.AdminEmail));
     }
@@ -75,7 +75,7 @@ public class DataSeederTests
         db.SystemSettings.RemoveRange(db.SystemSettings.Where(s => s.Key == NowFound.Domain.Entities.SystemSetting.InitialAdminSeededKey));
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
-        await DataSeeder.SeedAsync(users, sp.GetRequiredService<RoleManager<IdentityRole>>(), db);
+        await DataSeeder.SeedAsync(users, sp.GetRequiredService<RoleManager<IdentityRole>>(), db, TestContext.Current.CancellationToken);
 
         Assert.Null(await users.FindByEmailAsync(DataSeeder.AdminEmail));
         Assert.True(await db.SystemSettings.AnyAsync(

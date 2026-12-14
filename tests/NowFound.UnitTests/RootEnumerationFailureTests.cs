@@ -50,11 +50,11 @@ public sealed class RootEnumerationFailureTests : IAsyncLifetime
     [Fact]
     public async Task WhenTheRootCannotBeRead_ExistingRowsAndTheScanTimeAreKept()
     {
-        await new IndexSynchronizer(new FileScanner()).SyncAsync(_db, Target);
+        await new IndexSynchronizer(new FileScanner()).SyncAsync(_db, Target, ct: TestContext.Current.CancellationToken);
         var before = await NamesAsync();
         var lastScan = (await _db.IndexStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken)).LastScanUtc;
 
-        var result = await new IndexSynchronizer(new RootFailingScanner()).SyncAsync(_db, Target);
+        var result = await new IndexSynchronizer(new RootFailingScanner()).SyncAsync(_db, Target, ct: TestContext.Current.CancellationToken);
 
         Assert.Equal(0, result.Removed);
         Assert.Equal(before, await NamesAsync());
@@ -65,11 +65,11 @@ public sealed class RootEnumerationFailureTests : IAsyncLifetime
     [Fact]
     public async Task WhenTheRootIsReallyEmptied_TheRowsAreRemoved()
     {
-        await new IndexSynchronizer(new FileScanner()).SyncAsync(_db, Target);
+        await new IndexSynchronizer(new FileScanner()).SyncAsync(_db, Target, ct: TestContext.Current.CancellationToken);
         File.Delete(Path.Combine(_root, "a.txt"));
         Directory.Delete(Path.Combine(_root, "sub"), recursive: true);
 
-        await new IndexSynchronizer(new FileScanner()).SyncAsync(_db, Target);
+        await new IndexSynchronizer(new FileScanner()).SyncAsync(_db, Target, ct: TestContext.Current.CancellationToken);
 
         Assert.Empty(await NamesAsync());
     }
