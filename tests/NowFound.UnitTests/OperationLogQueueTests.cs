@@ -73,6 +73,75 @@ public sealed class OperationLogQueueTests
         Assert.Equal(["user2@example.com", "user3@example.com", "user4@example.com"], emails);
     }
 
+    /// <summary>失敗させられるスコープファクトリー。</summary>
+    private sealed class FlakyScopeFactory(IServiceScopeFactory inner) : IServiceScopeFactory
+    {
+        public bool Fail { get; set; }
+
+        public IServiceScope CreateScope() =>
+            Fail ? throw new InvalidOperationException("transient failure") : inner.CreateScope();
+    }
+
+    [Fact]
+    public async Task FailedSave_KeepsTheBatch_AndRetriesWithoutDuplicates()
+    {
+        await using var host = await TestHost.CreateAsync(seed: false);
+        var flaky = new FlakyScopeFactory(host.Services.GetRequiredService<IServiceScopeFactory>()) { Fail = true };
+        var queue = new OperationLogQueue(flaky, NullLogger<OperationLogQueue>.Instance);
+        queue.TryEnqueue(CreateLog("a@example.com"));
+        queue.TryEnqueue(CreateLog("b@example.com"));
+
+        await queue.FlushAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, queue.Count); // 失われず、保留されている。
+
+        flaky.Fail = false;
+        await queue.FlushAsync(TestContext.Current.CancellationToken);
+        await queue.FlushAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, queue.Count);
+        var db = host.Services.GetRequiredService<OperationLogDbContext>();
+        var emails = await db.OperationLogs.OrderBy(l => l.Id).Select(l => l.UserEmail).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(["a@example.com", "b@example.com"], emails);
+    }
+
+    [Fact]
+    public async Task CancelledFlush_DoesNotLoseQueuedLogs()
+    {
+        await using var host = await TestHost.CreateAsync(seed: false);
+        var queue = host.Services.GetRequiredService<IOperationLogQueue>();
+        queue.TryEnqueue(CreateLog("a@example.com"));
+        queue.TryEnqueue(CreateLog("b@example.com"));
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queue.FlushAsync(cts.Token));
+
+        Assert.Equal(2, queue.Count);
+        await queue.FlushAsync(TestContext.Current.CancellationToken);
+        var db = host.Services.GetRequiredService<OperationLogDbContext>();
+        Assert.Equal(2, await db.OperationLogs.CountAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Overflow_CountsDroppedLogs_AndTotalsMatchTheInput()
+    {
+        await using var host = await TestHost.CreateAsync(seed: false);
+        var queue = new OperationLogQueue(
+            host.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<OperationLogQueue>.Instance, capacity: 3);
+        for (var i = 0; i < 5; i++)
+        {
+            queue.TryEnqueue(CreateLog($"user{i}@example.com"));
+        }
+
+        await queue.FlushAsync(TestContext.Current.CancellationToken);
+
+        var db = host.Services.GetRequiredService<OperationLogDbContext>();
+        var saved = await db.OperationLogs.CountAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, queue.DroppedCount);
+        Assert.Equal(5, saved + queue.Count + queue.DroppedCount);
+    }
+
     [Fact]
     public async Task BackgroundService_FlushesAutomatically_WithinBatchDelay()
     {
