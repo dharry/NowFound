@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
 using NowFound.Application;
 using NowFound.Application.Search;
+using NowFound.Application.Settings;
 using NowFound.Application.Users;
 using NowFound.Domain;
 using NowFound.Domain.Entities;
@@ -21,6 +22,7 @@ namespace NowFound.Web.Controllers;
 public class SavedSearchesController(
     ISavedSearchService service,
     ISearchService searchService,
+    IAdminSettingsService adminSettings,
     IUserAdminService userAdminService,
     RequestLogger requestLogger,
     IStringLocalizer<SavedSearchesResource> localizer) : Controller
@@ -184,6 +186,7 @@ public class SavedSearchesController(
     private async Task PrepareQueryEditorAsync(SavedSearchEditViewModel model, CancellationToken ct)
     {
         model.Folders = await searchService.GetAccessibleFoldersAsync(UserId, IsAdmin, ct);
+        model.CrossFolderEnabled = await adminSettings.GetCrossFolderSearchAsync(ct);
         if (model.Conditions.Count == 0)
         {
             model.Conditions = [new SearchCondition()];

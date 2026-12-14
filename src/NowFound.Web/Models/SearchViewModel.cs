@@ -28,6 +28,15 @@ public class SearchViewModel : SearchQueryInput
 {
     public int Page { get; set; } = 1;
 
+    /// <summary>管理者が横断検索（すべてのフォルダ）を許可しているか。入力としては受け取らない。</summary>
+    [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
+    public bool CrossFolderEnabled { get; set; }
+
+    /// <summary>
+    /// 保存できる内容があるか。フォルダの指定があるか、横断検索が許可されていて条件がある（すべてのフォルダ）とき。
+    /// </summary>
+    public bool CanSave => HasQuery || (CrossFolderEnabled && Conditions.Any(c => !c.IsEmpty));
+
     /// <summary>保存した検索から開いている場合の ID（上書き保存と表示のため、検索を繰り返しても引き継ぐ）。</summary>
     public int? Saved { get; set; }
 
@@ -154,6 +163,10 @@ public class SavedSearchEditViewModel : SearchQueryInput
     /// <summary>対象フォルダの選択肢。入力としては受け取らない。</summary>
     [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
     public IReadOnlyList<AccessibleFolder> Folders { get; set; } = [];
+
+    /// <summary>横断検索が許可されているか（許可されていれば「すべてのフォルダ」を選べる）。入力としては受け取らない。</summary>
+    [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
+    public bool CrossFolderEnabled { get; set; }
 
     public string Name { get; set; } = string.Empty;
 

@@ -144,4 +144,7 @@
   <data name="SavedSearches.Visibility.Public" xml:space="preserve">
     <value>Public</value>
   </data>
+  <data name="SavedSearches.Edit.AllFolders" xml:space="preserve">
+    <value>All folders</value>
+  </data>
 </root>

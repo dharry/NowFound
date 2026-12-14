@@ -11,8 +11,9 @@
         ? null
         : NowFound.Web.Services.FolderScopeLabel.Build(Model.Folders.FirstOrDefault(f => f.Id == Model.FolderId), Model.FolderPath);
 
-    // 検索は必ず 1 つの検索対象フォルダに対して行う（フォルダごとに DB が別）。フォルダを選ぶまで、入力欄・検索ボタンは使えない。
-    var noFolder = Model.FolderId is null;
+    // 検索は 1 つの検索対象フォルダに対して行う（フォルダごとに DB が別）。フォルダを選ぶまで、入力欄・検索ボタンは使えない。
+    // ただし、管理者が横断検索を許可しているときは、フォルダを選ばなくても検索できる（すべてのフォルダ）。
+    var noFolder = Model.FolderId is null && !Model.CrossFolderEnabled;
     var isAdmin = User.IsInRole("Admin");
     var showSavedPane = Model.CurrentSaved is not null;
     var primaryRow = new ConditionRowModel("0", Model.Conditions[0], false);
@@ -41,13 +42,17 @@
                 </div>
                 <button type="submit">@L["Search.Submit"]</button>
                 <button type="button" class="secondary" id="detail-toggle" aria-controls="detail-panel" aria-expanded="@detailOpen.ToString().ToLowerInvariant()">@L["Search.DetailToggle"]</button>
-                <button type="button" class="secondary" id="save-open" aria-haspopup="dialog" disabled="@(!Model.HasQuery)"
-                        title="@(Model.HasQuery ? L["Search.Save.TitleEnabled"] : L["Search.Save.TitleDisabled"])">@L["Search.Save.Button"]</button>
+                <button type="button" class="secondary" id="save-open" aria-haspopup="dialog" disabled="@(!Model.CanSave)"
+                        title="@(Model.CanSave ? L["Search.Save.TitleEnabled"] : L["Search.Save.TitleDisabled"])">@L["Search.Save.Button"]</button>
             </fieldset>
         </div>
         @if (noFolder)
         {
             <p class="muted searchbar-hint" id="searchbar-hint">@L["Search.ChooseFolderHint"]</p>
+        }
+        else if (Model.FolderId is null)
+        {
+            <p class="muted searchbar-hint" id="searchbar-hint">@L["Search.AllFoldersHint"]</p>
         }
 
         <fieldset class="searchbar-controls" disabled="@noFolder">
@@ -84,8 +89,20 @@
     {
         <p class="scope">
             @L["Search.Scope.Label"] <strong>@scopeName</strong>
-            <a href="@Url.Action("Index", "Home")" data-clear-folder="true">@L["Search.Scope.Clear"]</a>
+            @if (Model.CrossFolderEnabled)
+            {
+                @* 横断検索が許可されているときは、絞り込みを解除すると、入力中の条件のままですべてのフォルダを検索する。 *@
+                <a href="@Url.Action("Index", "Home", Model.ToRouteValues(1, clearFolder: true))" data-all-folders="true">@L["Search.Scope.Clear"]</a>
+            }
+            else
+            {
+                <a href="@Url.Action("Index", "Home")" data-clear-folder="true">@L["Search.Scope.Clear"]</a>
+            }
         </p>
+    }
+    else if (Model.Result is { IsCrossFolder: true })
+    {
+        <p class="scope">@L["Search.Scope.Label"] <strong>@L["Search.Tree.AllFolders"]</strong></p>
     }
 
     <div class="search-body">
@@ -96,8 +113,16 @@
             </div>
             <div id="pane-folders" role="tabpanel" aria-labelledby="tab-folders" hidden="@showSavedPane">
             <ul id="folder-tree" data-url="@Url.Action("SubFolders", "Home")">
-                @* 検索対象フォルダを選び直す（フォルダ一覧へ戻る）。検索条件は持ち越さない。 *@
-                <li><a href="@Url.Action("Index", "Home")" class="@(Model.FolderId is null ? "current" : null)" data-clear-folder="true">@L["Search.Tree.All"]</a></li>
+                @if (Model.CrossFolderEnabled)
+                {
+                    @* 横断検索が許可されているとき: すべてのフォルダを検索する。入力中の条件は持ち越す（フォルダの指定だけを外す）。 *@
+                    <li><a href="@Url.Action("Index", "Home", Model.ToRouteValues(1, clearFolder: true))" class="@(Model.FolderId is null ? "current" : null)" data-all-folders="true">@L["Search.Tree.AllFolders"]</a></li>
+                }
+                else
+                {
+                    @* 検索対象フォルダを選び直す（フォルダ一覧へ戻る）。検索条件は持ち越さない。 *@
+                    <li><a href="@Url.Action("Index", "Home")" class="@(Model.FolderId is null ? "current" : null)" data-clear-folder="true">@L["Search.Tree.All"]</a></li>
+                }
                 @foreach (var folder in Model.Folders)
                 {
                     <li data-folder-id="@folder.Id" data-path="@folder.Path">

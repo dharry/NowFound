@@ -24,6 +24,9 @@ public class SystemSetting
     /// </summary>
     public const string SearchCountLimitKey = "SearchCountLimit";
 
+    /// <summary>フォルダをまたいだ検索（すべてのフォルダ）を許可するか（true / false）。既定はオフ。</summary>
+    public const string CrossFolderSearchEnabledKey = "CrossFolderSearchEnabled";
+
     /// <summary>検索語の最小文字数のキーの接頭辞。後ろに検索の種別名（All, FileName など）を付ける。</summary>
     public const string SearchMinLengthKeyPrefix = "SearchMinLength.";
 

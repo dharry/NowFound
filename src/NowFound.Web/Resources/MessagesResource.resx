@@ -615,4 +615,10 @@
   <data name="Notice.UserPasswordReset" xml:space="preserve">
     <value>{0} のパスワードを再設定しました。</value>
   </data>
+  <data name="Log.Settings.CrossFolderSearchChanged" xml:space="preserve">
+    <value>フォルダをまたいだ検索を変更: {0}</value>
+  </data>
+  <data name="Error.SavedSearch.AllFoldersNeedCondition" xml:space="preserve">
+    <value>すべてのフォルダを対象にするときは、検索条件を 1 つ以上指定してください。</value>
+  </data>
 </root>

@@ -38,6 +38,7 @@ public class SettingsController(
             LogPageSize = await settings.GetLogPageSizeAsync(ct),
             AdminListPageSize = await settings.GetAdminListPageSizeAsync(ct),
             SearchCountLimit = await settings.GetSearchCountLimitAsync(ct),
+            CrossFolderSearch = await settings.GetCrossFolderSearchAsync(ct),
             MinLengthAll = minLength.All,
             MinLengthFileName = minLength.FileName,
             MinLengthFolderName = minLength.FolderName,
@@ -70,6 +71,16 @@ public class SettingsController(
         {
             countLimitChanged = countLimit != await settings.GetSearchCountLimitAsync(ct);
             result = await settings.SetSearchCountLimitAsync(countLimit, ct);
+        }
+
+        var crossFolderChanged = false;
+        if (result.Succeeded)
+        {
+            crossFolderChanged = model.CrossFolderSearch != await settings.GetCrossFolderSearchAsync(ct);
+            if (crossFolderChanged)
+            {
+                await settings.SetCrossFolderSearchAsync(model.CrossFolderSearch, ct);
+            }
         }
 
         // 最小文字数は 5 項目そろって送られたときだけ保存する（古いフォームなど、欄がない送信では変えない）。
@@ -108,6 +119,13 @@ public class SettingsController(
                 await requestLogger.LogAsync(
                     OperationType.AdminChange,
                     new LocalizedMessage("Log.Settings.SearchCountLimitChanged", await settings.GetSearchCountLimitAsync(ct)));
+            }
+
+            if (crossFolderChanged)
+            {
+                await requestLogger.LogAsync(
+                    OperationType.AdminChange,
+                    new LocalizedMessage("Log.Settings.CrossFolderSearchChanged", model.CrossFolderSearch ? "on" : "off"));
             }
 
             if (minLengthChanged)

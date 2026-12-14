@@ -411,4 +411,10 @@
   <data name="Settings.Search.MinLength.Chars" xml:space="preserve">
     <value>Minimum length</value>
   </data>
+  <data name="Settings.CrossFolderSearch" xml:space="preserve">
+    <value>Allow searching across folders (all folders)</value>
+  </data>
+  <data name="Settings.CrossFolderSearchNote" xml:space="preserve">
+    <value>When on, users can search every folder they can view at once, without choosing a search folder. The databases are searched one after another, so this is slower than searching one folder. A short term with few matches reads every database to the end.</value>
+  </data>
 </root>

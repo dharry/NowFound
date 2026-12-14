@@ -15,5 +15,5 @@
     <partial name="_SavedBanner" model="Model" />
 }
 
-<button type="button" id="save-open" disabled="@(!Model.HasQuery)"
-        title="@(Model.HasQuery ? L["Search.Save.TitleEnabled"] : L["Search.Save.TitleDisabled"])" hidden></button>
+<button type="button" id="save-open" disabled="@(!Model.CanSave)"
+        title="@(Model.CanSave ? L["Search.Save.TitleEnabled"] : L["Search.Save.TitleDisabled"])" hidden></button>

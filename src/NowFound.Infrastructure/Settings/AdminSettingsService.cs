@@ -329,6 +329,19 @@ public class AdminSettingsService(AppDbContext db) : IAdminSettingsService
         return OperationResult.Success;
     }
 
+    public async Task<bool> GetCrossFolderSearchAsync(CancellationToken ct = default)
+    {
+        var value = await db.SystemSettings.AsNoTracking()
+            .Where(s => s.Key == SystemSetting.CrossFolderSearchEnabledKey).Select(s => s.Value).SingleOrDefaultAsync(ct);
+        return bool.TryParse(value, out var enabled) && enabled;
+    }
+
+    public async Task SetCrossFolderSearchAsync(bool enabled, CancellationToken ct = default)
+    {
+        await SetValueAsync(SystemSetting.CrossFolderSearchEnabledKey, enabled.ToString(), ct);
+        await db.SaveChangesAsync(ct);
+    }
+
     private static string MinLengthKey(SearchField field) => SystemSetting.SearchMinLengthKeyPrefix + field;
 
     public async Task<SearchMinLengthSettings> GetSearchMinLengthAsync(CancellationToken ct = default)

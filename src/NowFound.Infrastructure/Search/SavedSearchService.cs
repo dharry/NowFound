@@ -9,6 +9,14 @@ namespace NowFound.Infrastructure.Search;
 
 public class SavedSearchService(AppDbContext db) : ISavedSearchService
 {
+    /// <summary>管理者が横断検索を許可しているか（フォルダなし＝すべてのフォルダで保存できるか）。</summary>
+    private async Task<bool> AllowAllFoldersAsync(CancellationToken ct)
+    {
+        var value = await db.SystemSettings.AsNoTracking()
+            .Where(s => s.Key == SystemSetting.CrossFolderSearchEnabledKey).Select(s => s.Value).SingleOrDefaultAsync(ct);
+        return bool.TryParse(value, out var enabled) && enabled;
+    }
+
     public async Task<IReadOnlyList<SavedSearchSummary>> ListAsync(string userId, bool isAdmin, CancellationToken ct = default)
     {
         var rows = await ToSummaries(db.SavedSearches.AsNoTracking().Where(s => s.IsPublic || s.OwnerUserId == userId))
@@ -93,7 +101,7 @@ public class SavedSearchService(AppDbContext db) : ISavedSearchService
         }
 
         var normalized = SavedQueryRules.Normalize(query);
-        if (SavedQueryRules.Validate(normalized) is { } queryError)
+        if (SavedQueryRules.Validate(normalized, await AllowAllFoldersAsync(ct)) is { } queryError)
         {
             return Fail(queryError);
         }
@@ -155,7 +163,7 @@ public class SavedSearchService(AppDbContext db) : ISavedSearchService
         if (newQuery is not null)
         {
             var normalized = SavedQueryRules.Normalize(newQuery);
-            if (SavedQueryRules.Validate(normalized) is { } queryError)
+            if (SavedQueryRules.Validate(normalized, await AllowAllFoldersAsync(ct)) is { } queryError)
             {
                 return OperationResult.Failure([queryError]);
             }
@@ -182,7 +190,7 @@ public class SavedSearchService(AppDbContext db) : ISavedSearchService
         }
 
         var normalized = SavedQueryRules.Normalize(query);
-        if (SavedQueryRules.Validate(normalized) is { } queryError)
+        if (SavedQueryRules.Validate(normalized, await AllowAllFoldersAsync(ct)) is { } queryError)
         {
             return OperationResult.Failure([queryError]);
         }

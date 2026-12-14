@@ -330,4 +330,19 @@
   <data name="Search.Export.Busy" xml:space="preserve">
     <value>ほかのエクスポートを実行中です。しばらくしてからもう一度お試しください。</value>
   </data>
+  <data name="Search.Describe.AllFolders" xml:space="preserve">
+    <value>すべてのフォルダ</value>
+  </data>
+  <data name="Search.Tree.AllFolders" xml:space="preserve">
+    <value>すべてのフォルダ</value>
+  </data>
+  <data name="Search.AllFoldersHint" xml:space="preserve">
+    <value>すべてのフォルダを検索します。フォルダを選ぶと、そのフォルダだけを速く検索できます。</value>
+  </data>
+  <data name="Search.Results.NotIndexedFolders" xml:space="preserve">
+    <value>まだ収集されていないフォルダ（{0} 件: {1}）は検索していません。</value>
+  </data>
+  <data name="Search.Results.CrossFolderCappedNote" xml:space="preserve">
+    <value>フォルダごとにまとめて表示しています。</value>
+  </data>
 </root>

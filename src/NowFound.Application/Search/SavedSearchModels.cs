@@ -49,13 +49,23 @@ public static class SavedQueryRules
     };
 
     /// <summary>問題があればエラー（キー＋引数）、なければ null（Normalize 後の値を渡す）。</summary>
-    public static LocalizedMessage? Validate(SavedQuery query)
+    /// <param name="allowAllFolders">フォルダなし（すべてのフォルダ）での保存を許すか（管理者が横断検索を許可しているとき）。</param>
+    public static LocalizedMessage? Validate(SavedQuery query, bool allowAllFolders = false)
     {
         // 検索は検索対象フォルダごとなので、フォルダの指定が必要（条件はなくてもよい）。
+        // 横断検索が許可されているときは、フォルダなし（すべてのフォルダ）でも保存できる。ただし条件は必要（全件の閲覧はしない）。
         // フォルダなしで保存済みの検索は残るが、保存し直すときにフォルダを選ぶ。
         if (query.FolderId is null)
         {
-            return new("Error.SavedSearch.FolderRequired");
+            if (!allowAllFolders)
+            {
+                return new("Error.SavedSearch.FolderRequired");
+            }
+
+            if (query.Conditions.Count == 0)
+            {
+                return new("Error.SavedSearch.AllFoldersNeedCondition");
+            }
         }
 
         if (query.Conditions.Count > SavedSearchLimits.MaxConditions)

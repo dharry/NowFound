@@ -144,4 +144,7 @@
   <data name="SavedSearches.Visibility.Public" xml:space="preserve">
     <value>公開</value>
   </data>
+  <data name="SavedSearches.Edit.AllFolders" xml:space="preserve">
+    <value>すべてのフォルダ</value>
+  </data>
 </root>

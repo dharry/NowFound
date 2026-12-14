@@ -61,7 +61,7 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
         return [.. names.Select(name => new SubFolder(name, FilePaths.Combine(parent, name)))];
     }
 
-    private sealed record AllowedFolder(int Id, string Path, bool IsShared, string? ShareName);
+    private sealed record AllowedFolder(int Id, string Path, bool IsShared, string? ShareName, string Name);
 
     /// <summary>
     /// 条件を適用した問い合わせ。
@@ -90,13 +90,19 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
     {
         var folder = await AccessibleFolders(request.UserId, request.IsAdmin)
             .Where(f => f.Id == request.FolderId)
-            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName))
+            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName, f.Name))
             .SingleOrDefaultAsync(ct);
         if (folder is null || (!string.IsNullOrEmpty(request.FolderPath) && !IsUnderRoot(folder.Path, request.FolderPath)))
         {
             return (null, false);
         }
 
+        return Open(folder, request);
+    }
+
+    /// <summary>フォルダの DB を開いて問い合わせを組み立てる。DB がまだなければ NotIndexed が true。</summary>
+    private (OpenedQuery? Opened, bool NotIndexed) Open(AllowedFolder folder, SearchRequest request)
+    {
         var filesDb = files.OpenForRead(folder.Id);
         if (filesDb is null)
         {
@@ -109,7 +115,7 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
         }
         catch
         {
-            await filesDb.DisposeAsync();
+            filesDb.Dispose();
             throw;
         }
     }
@@ -290,7 +296,7 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
             .Select(e => e.TrimStart('.').ToLowerInvariant())
             .Distinct()];
 
-    private sealed record ResultRow(
+    internal sealed record ResultRow(
         string FolderPath, string Name, bool IsDirectory, long? Size, string Extension,
         string? OwnerName, DateTime ModifiedAt, DateTime CreatedAt);
 
@@ -320,6 +326,11 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
     {
         var pageSize = await ResolvePageSizeAsync(request.UserId, ct);
         var page = Math.Max(1, request.Page);
+
+        if (request.FolderId is null)
+        {
+            return await CrossSearchAsync(request, page, pageSize, ct);
+        }
 
         var (opened, notIndexed) = await BuildQueryAsync(request, ct);
         if (opened is null)
@@ -357,6 +368,16 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
     public async IAsyncEnumerable<SearchResultItem> ExportAsync(
         SearchRequest request, int maxRows, [EnumeratorCancellation] CancellationToken ct = default)
     {
+        if (request.FolderId is null)
+        {
+            await foreach (var item in CrossExportAsync(request, maxRows, ct))
+            {
+                yield return item;
+            }
+
+            yield break;
+        }
+
         var (opened, _) = await BuildQueryAsync(request, ct);
         if (opened is null)
         {
@@ -376,6 +397,268 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
             yield return ToItem(row, opened.Folder);
         }
     }
+
+    // ---- 横断検索（すべてのフォルダ） ----
+    // フォルダごとに DB が別なので、1 つずつ開いて同じ問い合わせを実行し、閉じる（ATTACH でまとめない）。
+
+    /// <summary>横断検索の対象フォルダ（閲覧できるフォルダを名前・Id 順）。許可されていなければ null。</summary>
+    private async Task<List<AllowedFolder>?> CrossTargetsAsync(SearchRequest request, CancellationToken ct)
+    {
+        if (!await settings.GetCrossFolderSearchAsync(ct))
+        {
+            return null;
+        }
+
+        return await AccessibleFolders(request.UserId, request.IsAdmin)
+            .OrderBy(f => f.Name).ThenBy(f => f.Id)
+            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName, f.Name))
+            .ToListAsync(ct);
+    }
+
+    /// <summary>横断検索では特定フォルダ配下の絞り込みはしない（フォルダを指定しないため）。</summary>
+    private static SearchRequest ForCrossFolder(SearchRequest request) => request with { FolderPath = null };
+
+    private async Task<SearchPage> CrossSearchAsync(SearchRequest request, int page, int pageSize, CancellationToken ct)
+    {
+        var targets = await CrossTargetsAsync(request, ct);
+        if (targets is null)
+        {
+            return new SearchPage([], page, pageSize, 0, IsCrossFolder: true);
+        }
+
+        request = ForCrossFolder(request);
+        var limit = Math.Max(1, CountLimit ?? await settings.GetSearchCountLimitAsync(ct));
+
+        // 件数: フォルダを順に数え、全体で上限 + 1 件に達したら、残りのフォルダの DB は開かない。
+        var counts = new List<(AllowedFolder Folder, int Count)>();
+        var notIndexed = new List<string>();
+        var remaining = limit + 1;
+        var counted = 0;
+        foreach (var folder in targets)
+        {
+            var (opened, missing) = Open(folder, request);
+            if (opened is null)
+            {
+                if (missing)
+                {
+                    notIndexed.Add(folder.Name);
+                }
+
+                continue;
+            }
+
+            int n;
+            await using (opened)
+            {
+                n = await opened.Prepared.Query.Take(remaining).CountAsync(ct);
+            }
+
+            if (n > 0)
+            {
+                counts.Add((folder, n));
+                counted += n;
+                remaining -= n;
+            }
+
+            if (remaining <= 0)
+            {
+                break;
+            }
+        }
+
+        var capped = counted > limit;
+        var total = capped ? limit : counted;
+        SearchPage Result(IReadOnlyList<SearchResultItem> items) =>
+            new(items, page, pageSize, total, capped, IsUnsorted: capped, IsCrossFolder: true, NotIndexedFolders: notIndexed);
+
+        var start = (long)(page - 1) * pageSize;
+        if (start >= total)
+        {
+            return Result([]);
+        }
+
+        var end = Math.Min(start + pageSize, total);
+        var items = new List<SearchResultItem>();
+
+        if (capped)
+        {
+            // 上限超え: フォルダ順に、各 DB の格納順で連結した並びにする。範囲にかかるフォルダの DB だけを開く。
+            long offset = 0;
+            foreach (var (folder, n) in counts)
+            {
+                var folderStart = offset;
+                offset += n;
+                if (offset <= start)
+                {
+                    continue;
+                }
+
+                if (folderStart >= end)
+                {
+                    break;
+                }
+
+                var skip = (int)Math.Max(0, start - folderStart);
+                var take = (int)(Math.Min(end, offset) - folderStart - skip);
+                var (opened, _) = Open(folder, request);
+                if (opened is null)
+                {
+                    continue;
+                }
+
+                await using (opened)
+                {
+                    var rows = await ToRows(opened.Prepared.InStorageOrder.Skip(skip).Take(take)).ToListAsync(ct);
+                    items.AddRange(rows.Select(r => ToItem(r, folder)));
+                }
+            }
+
+            return Result(items);
+        }
+
+        // 上限以内: 各 DB から「開始 + ページサイズ」件までを指定の並べ替えで取り、メモリ上でまとめて並べ替える。
+        var perFolder = (int)end;
+        var candidates = new List<(ResultRow Row, int Order, AllowedFolder Folder)>();
+        for (var i = 0; i < counts.Count; i++)
+        {
+            var folder = counts[i].Folder;
+            var (opened, _) = Open(folder, request);
+            if (opened is null)
+            {
+                continue;
+            }
+
+            await using (opened)
+            {
+                var ordered = Order(MatchingById(opened.Db, opened.Prepared.Query), request.SortKey, request.Descending);
+                var rows = await ToRows(ordered.Take(perFolder)).ToListAsync(ct);
+                candidates.AddRange(rows.Select(r => (r, i, folder)));
+            }
+        }
+
+        var comparison = RowComparison(request.SortKey, request.Descending);
+        candidates.Sort((a, b) =>
+        {
+            var c = comparison(a.Row, b.Row);
+            return c != 0 ? c : a.Order.CompareTo(b.Order);
+        });
+        return Result([.. candidates.Skip((int)start).Take(pageSize).Select(c => ToItem(c.Row, c.Folder))]);
+    }
+
+    /// <summary>
+    /// 横断検索のエクスポート。各 DB を指定の並べ替えで流し、順に突き合わせて 1 本にまとめる（k 件のマージ）。
+    /// 最大行数に達したら止める。まとめている間は、対象フォルダの DB の読み取りを開いたままにする。
+    /// </summary>
+    private async IAsyncEnumerable<SearchResultItem> CrossExportAsync(
+        SearchRequest request, int maxRows, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var targets = await CrossTargetsAsync(request, ct);
+        if (targets is null || maxRows <= 0)
+        {
+            yield break;
+        }
+
+        request = ForCrossFolder(request);
+        var comparison = RowComparison(request.SortKey, request.Descending);
+        var streams = new List<MergeStream>();
+        try
+        {
+            foreach (var folder in targets)
+            {
+                var (opened, _) = Open(folder, request);
+                if (opened is null)
+                {
+                    continue;
+                }
+
+                var enumerator = ToRows(Order(opened.Prepared.Query, request.SortKey, request.Descending).Take(maxRows))
+                    .AsAsyncEnumerable().GetAsyncEnumerator(ct);
+                var stream = new MergeStream(opened, enumerator, streams.Count);
+                streams.Add(stream);
+                if (!await enumerator.MoveNextAsync())
+                {
+                    stream.Done = true;
+                }
+            }
+
+            for (var written = 0; written < maxRows; written++)
+            {
+                MergeStream? best = null;
+                foreach (var stream in streams)
+                {
+                    if (stream.Done)
+                    {
+                        continue;
+                    }
+
+                    // 同順位はフォルダの順（先に開いたほう）を先にする。
+                    if (best is null || comparison(stream.Enumerator.Current, best.Enumerator.Current) < 0)
+                    {
+                        best = stream;
+                    }
+                }
+
+                if (best is null)
+                {
+                    yield break;
+                }
+
+                yield return ToItem(best.Enumerator.Current, best.Opened.Folder);
+                if (!await best.Enumerator.MoveNextAsync())
+                {
+                    best.Done = true;
+                }
+            }
+        }
+        finally
+        {
+            foreach (var stream in streams)
+            {
+                await stream.Enumerator.DisposeAsync();
+                await stream.Opened.DisposeAsync();
+            }
+        }
+    }
+
+    private sealed class MergeStream(OpenedQuery opened, IAsyncEnumerator<ResultRow> enumerator, int order)
+    {
+        public OpenedQuery Opened => opened;
+
+        public IAsyncEnumerator<ResultRow> Enumerator => enumerator;
+
+        public int Order => order;
+
+        public bool Done { get; set; }
+    }
+
+    /// <summary>
+    /// SQL の並べ替え（<see cref="Order"/>）と同じ順にする比較。文字列は序数比較（SQLite の BINARY）、
+    /// NULL は昇順で先頭、同順位はフォルダパス・名前の昇順。複数の DB の結果をメモリ上でまとめるときに使う。
+    /// </summary>
+    internal static Comparison<ResultRow> RowComparison(SearchSortKey key, bool descending) => (a, b) =>
+    {
+        var primary = key switch
+        {
+            SearchSortKey.Name => CompareText(a.Name, b.Name),
+            SearchSortKey.Folder => CompareText(a.FolderPath, b.FolderPath),
+            SearchSortKey.Size => Nullable.Compare(a.Size, b.Size),
+            SearchSortKey.Extension => CompareText(a.Extension, b.Extension),
+            SearchSortKey.Owner => CompareText(a.OwnerName, b.OwnerName),
+            SearchSortKey.Modified => a.ModifiedAt.CompareTo(b.ModifiedAt),
+            SearchSortKey.Created => a.CreatedAt.CompareTo(b.CreatedAt),
+            _ => CompareText(a.FolderPath, b.FolderPath) is var f and not 0 ? f : CompareText(a.Name, b.Name),
+        };
+        if (primary != 0)
+        {
+            return descending ? -primary : primary;
+        }
+
+        var byFolder = CompareText(a.FolderPath, b.FolderPath);
+        return byFolder != 0 ? byFolder : CompareText(a.Name, b.Name);
+    };
+
+    private static int CompareText(string? a, string? b) =>
+        a is null ? (b is null ? 0 : -1) : b is null ? 1 : string.CompareOrdinal(a, b);
 
     /// <summary>
     /// 一致するエントリを、Id の集合（IN サブクエリ）を通して引き直す。件数が上限以内と分かっているページの取得で使う。

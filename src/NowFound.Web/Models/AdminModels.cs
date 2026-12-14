@@ -103,6 +103,9 @@ public class PageSizeViewModel
     /// <summary>検索のヒット件数を数える上限。超えると並べ替えをせずに先頭から表示する。</summary>
     public int? SearchCountLimit { get; set; }
 
+    /// <summary>フォルダをまたいだ検索（すべてのフォルダ）を許可するか。</summary>
+    public bool CrossFolderSearch { get; set; }
+
     /// <summary>検索語の最小文字数（すべて）。1 は制限なし。</summary>
     public int? MinLengthAll { get; set; }
 

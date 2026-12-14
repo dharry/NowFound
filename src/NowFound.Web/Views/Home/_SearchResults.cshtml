@@ -41,9 +41,14 @@
     }
     else
     {
+        @if (result.NotIndexedFolders is { Count: > 0 } notIndexedFolders)
+        {
+            <p class="notice" role="status" id="not-indexed-folders">@L["Search.Results.NotIndexedFolders", notIndexedFolders.Count, string.Join(", ", notIndexedFolders)]</p>
+        }
+
         @if (result.IsTotalCapped)
         {
-            <p class="notice capped-notice" role="status">@L[result.IsUnsorted ? "Search.Results.CappedUnsortedNotice" : "Search.Results.CappedNotice", result.TotalCount.ToString("N0")]</p>
+            <p class="notice capped-notice" role="status">@L[result.IsUnsorted ? "Search.Results.CappedUnsortedNotice" : "Search.Results.CappedNotice", result.TotalCount.ToString("N0")]@if (result.IsCrossFolder) { <text> @L["Search.Results.CrossFolderCappedNote"]</text> }</p>
         }
 
         <div class="results-toolbar">

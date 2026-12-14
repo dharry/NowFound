@@ -204,7 +204,7 @@
     return query ? `${base}?${query}` : base;
   };
 
-  const isFolderLink = (element) => element?.closest('#folder-tree a, .scope a[data-clear-folder="true"], #search-results a[data-folder-id]');
+  const isFolderLink = (element) => element?.closest('#folder-tree a, .scope a[data-clear-folder="true"], .scope a[data-all-folders="true"], #search-results a[data-folder-id]');
 
   // フォルダが未選択の間は検索欄が使えない（無効な項目は送信されない）。その間のフォルダのリンクは、
   // サーバーが条件を引き継いで描画した href でそのまま移動する（保存した検索を、フォルダを選んで開き直す場合など）。
@@ -214,7 +214,7 @@
   const isClearLink = (link) => link.dataset.clearFolder === 'true';
 
   const updateFolderLinkHref = (link) => {
-    if (link.dataset.clearFolder === 'true') {
+    if (link.dataset.clearFolder === 'true' || link.dataset.allFolders === 'true') {
       link.href = buildSearchUrl(null, null);
     } else if (link.dataset.folderId !== undefined) {
       link.href = buildSearchUrl(link.dataset.folderId, link.dataset.folderPath || null);
@@ -225,9 +225,10 @@
     if (!form) {
       return false;
     }
-    const isClear = link.dataset.clearFolder === 'true';
-    const folderId = isClear ? '' : (link.dataset.folderId ?? '');
-    const folderPath = isClear ? '' : (link.dataset.folderPath ?? '');
+    // 「すべてのフォルダ」（横断検索が許可されているとき）は、入力中の条件のままフォルダの指定だけを外す。
+    const isAllFolders = link.dataset.allFolders === 'true';
+    const folderId = isAllFolders ? '' : (link.dataset.folderId ?? '');
+    const folderPath = isAllFolders ? '' : (link.dataset.folderPath ?? '');
     const folderIdInput = form.querySelector('input[name="FolderId"]');
     const folderPathInput = form.querySelector('input[name="FolderPath"]');
     if (folderIdInput) {

@@ -615,4 +615,10 @@
   <data name="Notice.UserPasswordReset" xml:space="preserve">
     <value>The password of {0} was reset.</value>
   </data>
+  <data name="Log.Settings.CrossFolderSearchChanged" xml:space="preserve">
+    <value>Changed searching across folders: {0}</value>
+  </data>
+  <data name="Error.SavedSearch.AllFoldersNeedCondition" xml:space="preserve">
+    <value>Specify at least one condition when searching all folders.</value>
+  </data>
 </root>

@@ -64,6 +64,8 @@ if (-not $SkipPublish) {
     $publishArgs = @{}
     if ($SkipTests) { $publishArgs['SkipTests'] = $true }
     if ($IncludeLinux) { $publishArgs['IncludeLinux'] = $true }
+    # The installer is the deliverable; the zip archive is not needed here.
+    $publishArgs['NoZip'] = $true
     & (Join-Path $root 'deploy\publish.ps1') @publishArgs
     # publish.ps1 reports failures with "exit", which does not stop this script by itself.
     if ($LASTEXITCODE -ne 0) { throw "deploy\publish.ps1 failed ($LASTEXITCODE)" }

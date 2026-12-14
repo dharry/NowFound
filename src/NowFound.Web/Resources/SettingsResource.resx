@@ -411,4 +411,10 @@
   <data name="Settings.Search.MinLength.Chars" xml:space="preserve">
     <value>最小文字数</value>
   </data>
+  <data name="Settings.CrossFolderSearch" xml:space="preserve">
+    <value>フォルダをまたいだ検索（すべてのフォルダ）を許可する</value>
+  </data>
+  <data name="Settings.CrossFolderSearchNote" xml:space="preserve">
+    <value>オンにすると、検索画面で検索対象フォルダを選ばずに、閲覧できるすべてのフォルダをまとめて検索できます。フォルダの数だけ DB を順に検索するため、フォルダを指定した検索より時間がかかります。該当の少ない短い検索語では、すべての DB を最後まで読みます。</value>
+  </data>
 </root>

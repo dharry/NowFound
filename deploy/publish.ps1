@@ -1,11 +1,13 @@
 # Build, publish and package NowFound into dist/ (NowFound-publish.zip, Windows).
 #   .\deploy\publish.ps1                Run tests, publish, prune runtimes, zip
 #   .\deploy\publish.ps1 -SkipTests     Build only; skip dotnet test
+#   .\deploy\publish.ps1 -NoZip       Do not create NowFound-publish.zip (used by tools\build.bat)
 #   .\deploy\publish.ps1 -IncludeLinux  Also package the Linux files (NowFound-publish.tar.gz; Linux is not supported yet)
 # (comments/messages are ASCII on purpose: Windows PowerShell 5.1 code page safe)
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [switch]$SkipTests,
+    [switch]$NoZip,
     [switch]$IncludeLinux,
     # 'win' / 'unix' are RID-neutral managed assets (e.g. ServiceController, required by the Windows service).
     [string[]]$KeepRuntimes = $(if ($IncludeLinux) { @('linux-x64', 'win-x64', 'win', 'unix') } else { @('win-x64', 'win', 'unix') }),
@@ -15,13 +17,14 @@ param(
 
 function Show-Usage {
     Write-Host @'
-Usage: publish.ps1 [-SkipTests] [-IncludeLinux] [-KeepRuntimes <rid>[,<rid>...]]
+Usage: publish.ps1 [-SkipTests] [-NoZip] [-IncludeLinux] [-KeepRuntimes <rid>[,<rid>...]]
 
 Runs the tests, publishes Web and Indexer, prunes native runtimes and packages
 dist\NowFound-publish.zip (Windows).
 
 Options:
   -SkipTests               Build only; skip dotnet test
+  -NoZip                   Do not create dist\NowFound-publish.zip
   -IncludeLinux            Also package the Linux files and dist\NowFound-publish.tar.gz (Linux is not supported yet)
   -KeepRuntimes <rids>     Runtimes to keep (default: win-x64, win, unix; with -IncludeLinux also linux-x64)
   -h, --help, -help        Show this usage
@@ -94,8 +97,13 @@ foreach ($f in $files) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $out
 }
 
-Compress-Archive -Path $out -DestinationPath (Join-Path $dist 'NowFound-publish.zip') -Force
-Write-Host "Done: $(Join-Path $dist 'NowFound-publish.zip')"
+if ($NoZip) {
+    Write-Host "Done: $out"
+}
+else {
+    Compress-Archive -Path $out -DestinationPath (Join-Path $dist 'NowFound-publish.zip') -Force
+    Write-Host "Done: $(Join-Path $dist 'NowFound-publish.zip')"
+}
 
 if (-not $IncludeLinux) { return }
 

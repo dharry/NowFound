@@ -56,6 +56,8 @@ public class HomeController(
             model.Conditions.Add(new SearchCondition());
         }
 
+        model.CrossFolderEnabled = await adminSettings.GetCrossFolderSearchAsync(ct);
+
         // 管理者は常にエクスポートできる。一般ユーザーは管理者の設定で許可されている場合のみ。
         model.CanExport = IsAdmin || (await adminSettings.GetExportAsync(ct)).AllowAllUsers;
 
@@ -86,29 +88,40 @@ public class HomeController(
             return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
         }
 
-        // 検索対象フォルダの指定がなければ検索しない。DB は検索対象フォルダごとに分かれており、検索は必ず 1 つのフォルダに対して行う。
-        // 代わりに、検索対象のフォルダ一覧を出す。条件が付いていた（URL の直接指定など）ときは、フォルダを選ぶよう案内する。
-        if (model.FolderId is not { } searchFolderId)
+        // 検索対象フォルダの指定がなければ、1 つのフォルダに絞った検索はしない（DB は検索対象フォルダごとに分かれている）。
+        // 横断検索が許可されていて条件があるときは、すべてのフォルダを検索する。
+        // それ以外は、検索対象のフォルダ一覧を出す。許可されていないのに条件が付いていた（URL の直接指定など）ときは、フォルダを選ぶよう案内する。
+        var searchFolderId = model.FolderId;
+        if (searchFolderId is null)
         {
-            if (isIncremental)
+            var hasConditions = model.Conditions.Any(c => !c.IsEmpty);
+            if (!model.CrossFolderEnabled || !hasConditions)
             {
-                model.Folders = await searchService.GetAccessibleFoldersAsync(UserId, IsAdmin, ct);
+                if (isIncremental)
+                {
+                    model.Folders = await searchService.GetAccessibleFoldersAsync(UserId, IsAdmin, ct);
+                }
+
+                if (hasConditions)
+                {
+                    model.Warnings.Add(localizer["Search.Warning.FolderRequired"].Value);
+                }
+
+                model.Result = null;
+                return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
             }
 
-            if (model.Conditions.Any(c => !c.IsEmpty))
-            {
-                model.Warnings.Add(localizer["Search.Warning.FolderRequired"].Value);
-            }
-
-            model.Result = null;
-            return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
+            // すべてのフォルダを検索するときは、特定フォルダ配下の絞り込みはしない。
+            model.FolderPath = null;
         }
 
         // 条件指定またはフォルダ絞り込みを伴う検索の 1 ページ目のみ記録する（ページ送りでの重複を避ける）。
         // インクリメンタルサーチの途中経過は、入力のたびに記録が溢れるため記録しない（Enter / 検索ボタンでの実行は記録する）。
         if (!isIncremental && model.Page <= 1)
         {
-            var folderName = model.Folders.FirstOrDefault(f => f.Id == searchFolderId)?.Name;
+            var folderName = searchFolderId is null
+                ? localizer["Search.Describe.AllFolders"].Value
+                : model.Folders.FirstOrDefault(f => f.Id == searchFolderId)?.Name;
             var description = SearchDescriber.Describe(model.Conditions, model.Operator, folderName, model.FolderPath, localizer);
             await requestLogger.LogAsync(
                 OperationType.Search,
@@ -198,9 +211,16 @@ public class HomeController(
         }
 
         // 検索と同じく、検索対象フォルダの指定が必要（フォルダごとに DB が別）。
-        if (model.FolderId is not { } exportFolderId)
+        // 横断検索が許可されていて条件があるときだけ、フォルダなし（すべてのフォルダ）を受け付ける。
+        var exportFolderId = model.FolderId;
+        if (exportFolderId is null)
         {
-            return BadRequest(localizer["Search.Warning.FolderRequired"].Value);
+            if (!await adminSettings.GetCrossFolderSearchAsync(ct) || conditions.Count == 0)
+            {
+                return BadRequest(localizer["Search.Warning.FolderRequired"].Value);
+            }
+
+            model.FolderPath = null;
         }
 
         using var lease = exportLimiter.TryEnter();
@@ -212,7 +232,9 @@ public class HomeController(
 
         var folders = await searchService.GetAccessibleFoldersAsync(UserId, IsAdmin, ct);
         var description = SearchDescriber.Describe(
-            conditions, model.Operator, folders.FirstOrDefault(f => f.Id == model.FolderId)?.Name, model.FolderPath, localizer);
+            conditions, model.Operator,
+            exportFolderId is null ? localizer["Search.Describe.AllFolders"].Value : folders.FirstOrDefault(f => f.Id == exportFolderId)?.Name,
+            model.FolderPath, localizer);
         var labels = new ExportLabels(
             [
                 localizer["Search.Column.Name"].Value,

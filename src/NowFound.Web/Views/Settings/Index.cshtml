@@ -48,6 +48,10 @@
             <p class="muted">@L["Settings.SearchCountLimitNote", SearchLimits.CountLimitMin.ToString("N0"), SearchLimits.CountLimitMax.ToString("N0"), SearchLimits.CountLimit.ToString("N0")]</p>
         </div>
         <div class="field">
+            <label class="check"><input asp-for="CrossFolderSearch" type="checkbox" /> @L["Settings.CrossFolderSearch"]</label>
+            <p class="muted">@L["Settings.CrossFolderSearchNote"]</p>
+        </div>
+        <div class="field">
             <span class="label" id="min-length-label">@L["Settings.Search.MinLength"]</span>
             <p class="muted">@L["Settings.Search.MinLengthNote", SearchMinLengthSettings.Min, SearchMinLengthSettings.Max]</p>
             <table class="min-length-table" aria-labelledby="min-length-label">

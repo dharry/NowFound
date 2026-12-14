@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using NowFound.Application.Search;
+using NowFound.Application.Settings;
 using NowFound.Application.Users;
 using NowFound.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -200,6 +201,22 @@ public sealed class SavedSearchServiceTests : IAsyncLifetime
         Assert.False(result.Result.Succeeded);
         Assert.Equal("Error.SavedSearch.FolderRequired", result.Result.Errors.Single().Key);
         Assert.Empty(await _service.ListAsync(_user1, false, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task WhenCrossFolderSearchIsAllowed_AFolderlessSearchWithConditionsCanBeSaved_ButNotOneWithoutConditions()
+    {
+        await _scope.ServiceProvider.GetRequiredService<IAdminSettingsService>()
+            .SetCrossFolderSearchAsync(true, TestContext.Current.CancellationToken);
+
+        var withCondition = await _service.CreateAsync(_user1, false, Meta("all"), Query(folderId: null), TestContext.Current.CancellationToken);
+        var overwrite = await _service.OverwriteQueryAsync(withCondition.Id!.Value, _user1, false, Query("changed", folderId: null), TestContext.Current.CancellationToken);
+        var noCondition = await _service.CreateAsync(_user1, false, Meta("none"), new SavedQuery(SearchOperator.And, [], null, null, SearchSortKey.Path, false), TestContext.Current.CancellationToken);
+
+        Assert.True(withCondition.Result.Succeeded);
+        Assert.True(overwrite.Succeeded);
+        Assert.Null((await _service.GetAsync(withCondition.Id.Value, _user1, false, TestContext.Current.CancellationToken))!.Query!.FolderId);
+        Assert.Equal("Error.SavedSearch.AllFoldersNeedCondition", noCondition.Result.Errors.Single().Key);
     }
 
     [Fact]

@@ -114,13 +114,16 @@ public enum SearchSortKey
     Created,
 }
 
-/// <param name="FolderId">検索する検索対象フォルダ。フォルダごとに DB が別なので、検索は必ず 1 つのフォルダを指定する。</param>
+/// <param name="FolderId">
+/// 検索する検索対象フォルダ。フォルダごとに DB が別なので、通常は 1 つのフォルダを指定する。
+/// null は「すべてのフォルダ」（横断検索）。管理者が横断検索を許可していないときは、結果は空になる。
+/// </param>
 public sealed record SearchRequest(
     string UserId,
     bool IsAdmin,
     IReadOnlyList<SearchCondition> Conditions,
     SearchOperator Operator,
-    int FolderId,
+    int? FolderId,
     string? FolderPath,
     int Page,
     SearchSortKey SortKey = SearchSortKey.Path,
@@ -175,6 +178,8 @@ public static class SearchLimits
 /// </param>
 /// <param name="Elapsed">検索（件数の集計と該当ページの取得）にかかった時間。検索を実行していないときは null。</param>
 /// <param name="NotIndexed">検索対象フォルダの DB がまだない（Indexer が収集していない）ため、検索できなかった。</param>
+/// <param name="IsCrossFolder">すべてのフォルダを対象にした検索（横断検索）の結果。</param>
+/// <param name="NotIndexedFolders">横断検索で、DB がまだないため検索しなかったフォルダの名前。</param>
 public sealed record SearchPage(
     IReadOnlyList<SearchResultItem> Items,
     int Page,
@@ -183,7 +188,9 @@ public sealed record SearchPage(
     bool IsTotalCapped = false,
     bool IsUnsorted = false,
     TimeSpan? Elapsed = null,
-    bool NotIndexed = false)
+    bool NotIndexed = false,
+    bool IsCrossFolder = false,
+    IReadOnlyList<string>? NotIndexedFolders = null)
 {
     public int TotalPages => PageSize <= 0 ? 0 : (int)Math.Ceiling(TotalCount / (double)PageSize);
 }

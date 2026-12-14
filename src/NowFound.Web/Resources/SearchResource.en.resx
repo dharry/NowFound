@@ -330,4 +330,19 @@
   <data name="Search.Export.Busy" xml:space="preserve">
     <value>Another export is running. Try again in a moment.</value>
   </data>
+  <data name="Search.Describe.AllFolders" xml:space="preserve">
+    <value>all folders</value>
+  </data>
+  <data name="Search.Tree.AllFolders" xml:space="preserve">
+    <value>All folders</value>
+  </data>
+  <data name="Search.AllFoldersHint" xml:space="preserve">
+    <value>Searches every folder. Choose a folder to search only that folder, which is faster.</value>
+  </data>
+  <data name="Search.Results.NotIndexedFolders" xml:space="preserve">
+    <value>Folders not collected yet were not searched ({0}: {1}).</value>
+  </data>
+  <data name="Search.Results.CrossFolderCappedNote" xml:space="preserve">
+    <value>Results are grouped by folder.</value>
+  </data>
 </root>
