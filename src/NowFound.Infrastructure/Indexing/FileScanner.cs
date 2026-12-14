@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -55,7 +55,7 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
     /// true なら各エントリのオーナーも取得する（<see cref="ScannedEntry.OwnerResolved"/> が true になる）。
     /// オーナーの取得（ファイルごとのアクセス制御情報の読み取り）は走査の中で最も重いため、並列走査ではワーカー側で並列に行う。
     /// </param>
-    public IEnumerable<ScannedEntry> Scan(
+    public virtual IEnumerable<ScannedEntry> Scan(
         IndexTarget target, IScanCache? cache = null, Action<string, Exception>? onError = null, bool includeOwners = false)
     {
         var root = new DirectoryInfo(target.Path);

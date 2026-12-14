@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using NowFound.Application.Indexing;
 using NowFound.Infrastructure.Data;
 using NowFound.Infrastructure.Indexing;
@@ -272,6 +272,61 @@ public sealed class ParallelScanTests : IAsyncLifetime
         Assert.Equal(1, second.Added);
         Assert.Equal(before + 1, scanner.OwnerCalls);
         Assert.Equal("owner:added-later.txt", await _db.Files.Where(f => f.Name == "added-later.txt").Select(f => f.Owner!.Name).SingleAsync(ct));
+    }
+
+    // 並列走査では、ルートより先に子フォルダの結果が届くことがある。そのときルート直下を「削除→再追加」しないこと。
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sync_WhenChildFoldersArriveBeforeTheRoot_DoesNotRecreateTheRootEntries(bool full)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        CreateTree();
+        await new IndexSynchronizer(new FileScanner(null, 4)).SyncAsync(_db, Target(), ct: ct);
+        var idsBefore = await _db.Files.Select(f => f.Id).ToListAsync(ct);
+        Write("added-later.txt");
+
+        var result = await new IndexSynchronizer(new RootLastScanner(4)).SyncAsync(_db, Target(), full: full, ct: ct);
+
+        Assert.Equal(1, result.Added);
+        Assert.Equal(0, result.Removed);
+        Assert.Equal(0, result.Updated);
+        _db.ChangeTracker.Clear();
+        Assert.Empty(idsBefore.Except(await _db.Files.Select(f => f.Id).ToListAsync(ct)));
+    }
+
+    [Fact]
+    public async Task Sync_WhenChildFoldersArriveBeforeTheRoot_StillRemovesDeletedRootEntries()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        CreateTree();
+        await new IndexSynchronizer(new FileScanner(null, 4)).SyncAsync(_db, Target(), ct: ct);
+        File.Delete(Path.Combine(_root, "file0.txt"));
+
+        var result = await new IndexSynchronizer(new RootLastScanner(4)).SyncAsync(_db, Target(), full: true, ct: ct);
+
+        Assert.Equal(1, result.Removed);
+        Assert.Equal(0, result.Added);
+        Assert.False(await _db.Files.AnyAsync(f => f.Name == "file0.txt" && f.Directory!.Path == _root, ct));
+    }
+
+    /// <summary>ルート直下の結果を最後に返すスキャナー（並列走査で子フォルダの結果が先に届いた状況を再現する）。</summary>
+    private sealed class RootLastScanner(int parallelism) : FileScanner(null, parallelism)
+    {
+        public override IEnumerable<ScannedEntry> Scan(
+            IndexTarget target, IScanCache? cache = null, Action<string, Exception>? onError = null, bool includeOwners = false)
+        {
+            var entries = base.Scan(target, cache, onError, includeOwners).ToList();
+            foreach (var entry in entries.Where(e => e.FolderPath != target.Path))
+            {
+                yield return entry;
+            }
+
+            foreach (var entry in entries.Where(e => e.FolderPath == target.Path))
+            {
+                yield return entry;
+            }
+        }
     }
 
     [Fact]

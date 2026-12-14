@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -138,7 +138,25 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
             string? currentFolderPath = target.Path;
             Dictionary<string, ExistingFileEntry>? currentFolderFiles = await LoadFolderFilesAsync(currentDirId);
 
+            // ルート直下は、並列走査だとルートより先に子フォルダの結果が届くことがあり、最初に届いた結果がルートとは限らない。
+            // 先にルートを確定すると、まだ突き合わせていないルート直下を「削除された」と誤判定して消し、あとで入れ直してしまう。
+            // そのためルート直下の既存エントリは走査の最後まで保持し、最後に確定する。
+            var rootPath = target.Path;
+            var rootFiles = currentFolderFiles;
+
             // フォルダ切り替え時の確定処理: 今回走査されなかった（削除された）直下のエントリを削除する。
+            async Task RemoveGoneEntriesAsync(string folderPath, Dictionary<string, ExistingFileEntry> files)
+            {
+                foreach (var (name, oldEntry) in files)
+                {
+                    if (!failedPaths.Contains(FilePaths.Combine(folderPath, name)))
+                    {
+                        await session.DeleteFileAsync(oldEntry.Id, ct);
+                        removed++;
+                    }
+                }
+            }
+
             async Task CloseCurrentFolderAsync()
             {
                 if (currentFolderPath is null || currentFolderFiles is null)
@@ -146,13 +164,10 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
                     return;
                 }
 
-                foreach (var (name, oldEntry) in currentFolderFiles)
+                // ルート直下はまだ残りの結果が届く可能性があるので、ここでは確定しない（走査の最後に確定する）。
+                if (!ReferenceEquals(currentFolderFiles, rootFiles))
                 {
-                    if (!failedPaths.Contains(FilePaths.Combine(currentFolderPath, name)))
-                    {
-                        await session.DeleteFileAsync(oldEntry.Id, ct);
-                        removed++;
-                    }
+                    await RemoveGoneEntriesAsync(currentFolderPath, currentFolderFiles);
                 }
 
                 currentFolderFiles = null;
@@ -190,7 +205,9 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
                     currentDirId = await EnsureDirectoryAsync(currentFolderPath);
                     visitedDirectoryIds.Add(currentDirId);
                     folderOpenedDirectoryIds.Add(currentDirId);
-                    currentFolderFiles = await LoadFolderFilesAsync(currentDirId);
+                    currentFolderFiles = string.Equals(currentFolderPath, rootPath, StringComparison.Ordinal)
+                        ? rootFiles
+                        : await LoadFolderFilesAsync(currentDirId);
                 }
 
                 if (currentFolderFiles is null || !currentFolderFiles.Remove(scanned.Name, out var old))
@@ -227,6 +244,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
 
             // 走査完了: 最後のフォルダを確定して、残りをコミットする。
             await CloseCurrentFolderAsync();
+            await RemoveGoneEntriesAsync(rootPath, rootFiles);
             await session.CompleteAsync(ct);
         }
 
