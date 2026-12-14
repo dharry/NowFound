@@ -6,6 +6,9 @@ public class SystemSetting
     public string Key { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
 
+    /// <summary>初期管理者の投入を済ませた（または、既にユーザーがいて投入しないと決めた）印。以後は管理者を削除しても再作成しない。</summary>
+    public const string InitialAdminSeededKey = "InitialAdminSeeded";
+
     public const string PageSizeKey = "PageSize";
     public const int DefaultPageSize = 100;
 

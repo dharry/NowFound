@@ -185,7 +185,8 @@ try
         {
             await DataSeeder.SeedAsync(
                 scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>(),
-                scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>());
+                scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>(),
+                db);
             await DataSeeder.SeedDefaultGroupAsync(db);
         }
     }

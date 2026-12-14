@@ -12,7 +12,12 @@ public static class DataSeeder
     public const string AdminEmail = "admin@nowfound.invalid";
     public const string AdminPassword = "password123!";
 
-    public static async Task SeedAsync(UserManager<AppUser> users, RoleManager<IdentityRole> roles)
+    /// <summary>
+    /// ロールと、初期管理者を投入する。初期管理者はユーザーが 1 人もいない最初の 1 回だけ作る。
+    /// 投入を済ませた印を残すので、あとで初期管理者を削除しても（投入の設定が残っていても）再作成しない。
+    /// </summary>
+    public static async Task SeedAsync(
+        UserManager<AppUser> users, RoleManager<IdentityRole> roles, AppDbContext db, CancellationToken ct = default)
     {
         foreach (var role in AppRoles.All)
         {
@@ -22,8 +27,15 @@ public static class DataSeeder
             }
         }
 
-        if (await users.FindByEmailAsync(AdminEmail) is not null)
+        if (await db.SystemSettings.AnyAsync(s => s.Key == SystemSetting.InitialAdminSeededKey, ct))
         {
+            return;
+        }
+
+        // 既にユーザーがいる環境（印のない既存の導入）では、作らずに印だけを付ける。
+        if (await users.Users.AnyAsync(ct))
+        {
+            await MarkSeededAsync(db, ct);
             return;
         }
 
@@ -43,6 +55,13 @@ public static class DataSeeder
         }
 
         await users.AddToRoleAsync(admin, AppRoles.Admin);
+        await MarkSeededAsync(db, ct);
+    }
+
+    private static async Task MarkSeededAsync(AppDbContext db, CancellationToken ct)
+    {
+        db.SystemSettings.Add(new SystemSetting { Key = SystemSetting.InitialAdminSeededKey, Value = "true" });
+        await db.SaveChangesAsync(ct);
     }
 
     /// <summary>
