@@ -17,6 +17,7 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
     private string _adminId = null!;
     private string _memberId = null!;
     private int _folderId;
+    private int _otherFolderId;
 
     public async ValueTask InitializeAsync()
     {
@@ -36,17 +37,17 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
         await settings.SaveFolderAsync(new FolderEdit { Name = "Other", Path = OtherRoot });
         var folders = await settings.ListFoldersAsync();
         _folderId = folders.Single(f => f.Name == "Main").Id;
-        var otherId = folders.Single(f => f.Name == "Other").Id;
+        _otherFolderId = folders.Single(f => f.Name == "Other").Id;
         await settings.SaveGroupAsync(new GroupEdit { Name = "G", UserIds = [_memberId], FolderIds = [_folderId] });
 
-        var seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
+        var seeder = new FilesSeeder(sp.GetRequiredService<IFilesDbFactory>());
         for (var i = 1; i <= 25; i++)
         {
             await seeder.AddAsync(_folderId, Root, $"file{i:00}.txt", "txt", i, DateTime.UtcNow, "alice");
         }
 
         await seeder.AddAsync(_folderId, Path.Combine(Root, "sub"), "inner.log", "log", 1);
-        await seeder.AddAsync(otherId, OtherRoot, "secret.txt", "txt", 9);
+        await seeder.AddAsync(_otherFolderId, OtherRoot, "secret.txt", "txt", 9);
     }
 
     public async ValueTask DisposeAsync()
@@ -55,7 +56,7 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
         await _host.DisposeAsync();
     }
 
-    private static SearchRequest Request(string userId, bool isAdmin, int? folderId = null, string? path = null, SearchSortKey sort = SearchSortKey.Path, bool desc = false, params SearchCondition[] conditions) =>
+    private static SearchRequest Request(string userId, bool isAdmin, int folderId, string? path = null, SearchSortKey sort = SearchSortKey.Path, bool desc = false, params SearchCondition[] conditions) =>
         new(userId, isAdmin, conditions, SearchOperator.And, folderId, path, 1, sort, desc);
 
     private async Task<List<SearchResultItem>> ExportAsync(SearchRequest request, int maxRows = 1000)
@@ -74,20 +75,20 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
         await _scope.ServiceProvider.GetRequiredService<IAdminSettingsService>().SetDefaultPageSizeAsync(10, ct);
-        var request = Request(_adminId, true);
+        var request = Request(_adminId, true, _folderId);
 
         var page = await _search.SearchAsync(request, ct);
         var exported = await ExportAsync(request);
 
         Assert.Equal(10, page.Items.Count);
         Assert.Equal(page.TotalCount, exported.Count);
-        Assert.Equal(27, exported.Count);
+        Assert.Equal(26, exported.Count);
     }
 
     [Fact]
     public async Task Export_MatchesSearchOrderAndContent()
     {
-        var request = Request(_adminId, true, sort: SearchSortKey.Size, desc: true);
+        var request = Request(_adminId, true, _folderId, sort: SearchSortKey.Size, desc: true);
 
         var page = await _search.SearchAsync(request, TestContext.Current.CancellationToken);
         var exported = await ExportAsync(request);
@@ -99,17 +100,20 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
     [Fact]
     public async Task Export_AppliesPermissions_LikeSearch()
     {
-        var member = await ExportAsync(Request(_memberId, false));
+        var member = await ExportAsync(Request(_memberId, false, _folderId));
 
-        Assert.DoesNotContain(member, i => i.Name == "secret.txt");
         Assert.Equal(26, member.Count);
-        Assert.Contains(await ExportAsync(Request(_adminId, true)), i => i.Name == "secret.txt");
+        Assert.DoesNotContain(member, i => i.Name == "secret.txt");
+
+        // 割り当てのないフォルダは、一般ユーザーには空。管理者はすべてのフォルダを見られる。
+        Assert.Empty(await ExportAsync(Request(_memberId, false, _otherFolderId)));
+        Assert.Contains(await ExportAsync(Request(_adminId, true, _otherFolderId)), i => i.Name == "secret.txt");
     }
 
     [Fact]
     public async Task Export_AppliesConditions_AndFolderScope()
     {
-        var onlyLog = await ExportAsync(Request(_adminId, true, conditions: new SearchCondition { Field = SearchField.Extension, Text = "log" }));
+        var onlyLog = await ExportAsync(Request(_adminId, true, _folderId, conditions: new SearchCondition { Field = SearchField.Extension, Text = "log" }));
         var scoped = await ExportAsync(Request(_adminId, true, _folderId, Path.Combine(Root, "sub")));
 
         Assert.Equal(["inner.log"], onlyLog.Select(i => i.Name));
@@ -119,13 +123,20 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
     [Fact]
     public async Task Export_StopsAtMaxRows()
     {
-        Assert.Equal(5, (await ExportAsync(Request(_adminId, true), maxRows: 5)).Count);
-        Assert.Empty(await ExportAsync(Request(_adminId, true), maxRows: 0));
+        Assert.Equal(5, (await ExportAsync(Request(_adminId, true, _folderId), maxRows: 5)).Count);
+        Assert.Empty(await ExportAsync(Request(_adminId, true, _folderId), maxRows: 0));
     }
 
     [Fact]
     public async Task Export_ForAnUnavailableFolder_IsEmpty()
     {
+        // まだ収集されていない（DB がない）フォルダも空。
+        var ct = TestContext.Current.CancellationToken;
+        var settings = _scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
+        await settings.SaveFolderAsync(new FolderEdit { Name = "New", Path = Path.Combine(Root, "new") }, ct);
+        var newId = (await settings.ListFoldersAsync(ct)).Single(f => f.Name == "New").Id;
+        Assert.Empty(await ExportAsync(Request(_adminId, true, newId)));
+
         Assert.Empty(await ExportAsync(Request(_memberId, false, folderId: 9999)));
         Assert.Empty(await ExportAsync(Request(_adminId, true, _folderId, Path.Combine(OtherRoot, "x"))));
     }
@@ -138,7 +149,7 @@ public sealed class SearchServiceExportTests : IAsyncLifetime
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
         {
-            await foreach (var _ in _search.ExportAsync(Request(_adminId, true), 100, cts.Token))
+            await foreach (var _ in _search.ExportAsync(Request(_adminId, true, _folderId), 100, cts.Token))
             {
             }
         });

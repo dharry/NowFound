@@ -138,6 +138,12 @@
   <data name="Search.Folder.NarrowTitle" xml:space="preserve">
     <value>Narrow down to this folder</value>
   </data>
+  <data name="Search.ChooseFolderHint" xml:space="preserve">
+    <value>Choose a folder to search. You can search once you pick a folder.</value>
+  </data>
+  <data name="Search.Results.NotIndexed" xml:space="preserve">
+    <value>This folder has not been collected yet. You can search it once an administrator runs the indexer.</value>
+  </data>
   <data name="Search.FolderUnavailable" xml:space="preserve">
     <value>The specified folder does not exist or you do not have access to it. No results are shown.</value>
   </data>
@@ -202,7 +208,7 @@
     <value>★ Save</value>
   </data>
   <data name="Search.Save.TitleDisabled" xml:space="preserve">
-    <value>Run a search before saving</value>
+    <value>Choose a folder to save</value>
   </data>
   <data name="Search.Save.TitleEnabled" xml:space="preserve">
     <value>Save the current search as a bookmark</value>
@@ -247,7 +253,7 @@
     <value>Search</value>
   </data>
   <data name="Search.Tree.All" xml:space="preserve">
-    <value>All</value>
+    <value>Back to the folder list</value>
   </data>
   <data name="Search.Tree.Expand" xml:space="preserve">
     <value>Expand</value>
@@ -263,6 +269,9 @@
   </data>
   <data name="Search.Tree.NoFolders" xml:space="preserve">
     <value>There are no folders you can view. Ask an administrator to assign you to a group.</value>
+  </data>
+  <data name="Search.Warning.FolderRequired" xml:space="preserve">
+    <value>Select a folder to search. You can search once you choose a folder.</value>
   </data>
   <data name="Search.Warning.InvalidSize" xml:space="preserve">
     <value>Specify the size as a number of 0 or more. Size conditions with unusable values were ignored.</value>

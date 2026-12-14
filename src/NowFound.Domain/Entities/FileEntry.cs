@@ -4,13 +4,11 @@ namespace NowFound.Domain.Entities;
 /// files.db に保持するファイル／フォルダ情報。
 /// フォルダパスとオーナー名は件数が多いほど重複するため、別表（Directories / Owners）に 1 回だけ保存して参照する。
 /// フルパスは保存せず、フォルダパスと名前から組み立てる。
+/// DB は検索対象フォルダごとに 1 つ（folder-{Id}.db）で、DB 内のエントリはすべてそのフォルダのもの。
 /// </summary>
 public class FileEntry
 {
     public long Id { get; set; }
-
-    /// <summary>所属する検索対象フォルダ（アクセス権の絞り込みと一括削除のため、Directories からも辿れるが非正規化して持つ）。</summary>
-    public int SearchFolderId { get; set; }
 
     public int DirectoryId { get; set; }
     public DirectoryEntry? Directory { get; set; }
@@ -34,7 +32,6 @@ public class FileEntry
 public class DirectoryEntry
 {
     public int Id { get; set; }
-    public int SearchFolderId { get; set; }
     public string Path { get; set; } = string.Empty;
 }
 

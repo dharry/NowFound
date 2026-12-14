@@ -112,7 +112,7 @@ public sealed class SharedFolderServiceTests : IAsyncLifetime
     {
         await _settings.SaveFolderAsync(new FolderEdit { Name = "共有", Path = Root, IsShared = true, ShareName = "Docs" }, TestContext.Current.CancellationToken);
         var id = (await _settings.ListFoldersAsync(TestContext.Current.CancellationToken)).Single().Id;
-        await new FilesSeeder(_scope.ServiceProvider.GetRequiredService<FilesDbContext>()).AddAsync(id, Root, "a.txt", "txt", 1);
+        await new FilesSeeder(_scope.ServiceProvider.GetRequiredService<IFilesDbFactory>()).AddAsync(id, Root, "a.txt", "txt", 1);
 
         var page = await _search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, id, null, 1), TestContext.Current.CancellationToken);
         var item = page.Items.Single();
@@ -128,7 +128,7 @@ public sealed class SharedFolderServiceTests : IAsyncLifetime
     {
         await _settings.SaveFolderAsync(new FolderEdit { Name = "通常", Path = Root }, TestContext.Current.CancellationToken);
         var id = (await _settings.ListFoldersAsync(TestContext.Current.CancellationToken)).Single().Id;
-        await new FilesSeeder(_scope.ServiceProvider.GetRequiredService<FilesDbContext>()).AddAsync(id, Root, "a.txt", "txt", 1);
+        await new FilesSeeder(_scope.ServiceProvider.GetRequiredService<IFilesDbFactory>()).AddAsync(id, Root, "a.txt", "txt", 1);
 
         var item = (await _search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, id, null, 1), TestContext.Current.CancellationToken)).Items.Single();
 

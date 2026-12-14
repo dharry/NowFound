@@ -53,11 +53,15 @@
                 @foreach (var db in adminInfo.Databases)
                 {
                     <tr>
-                        <td>@L[$"Information.Db.{db.Name}"]</td>
+                        <td>@L[$"Information.Db.{db.Name}"]@(db.Label is null ? "" : $": {db.Label}")</td>
                         <td>@db.Provider @db.EngineVersion</td>
                         <td>@(db.Path ?? unknown)</td>
-                        <td>@(db.SizeBytes is { } size ? ByteSizeFormatter.Format(size) : unknown)</td>
+                        <td>@(db.NotIndexed ? L["Information.Db.NotIndexed"].Value : db.SizeBytes is { } size ? ByteSizeFormatter.Format(size) : unknown)</td>
                         <td>
+                            @if (db.LastScanUtc is { } scanned)
+                            {
+                                <p class="muted">@L["Information.Db.LastScan", scanned.ToLocalTime().ToString("yyyy-MM-dd HH:mm")]</p>
+                            }
                             <ul class="table-counts">
                                 @foreach (var table in db.Tables)
                                 {

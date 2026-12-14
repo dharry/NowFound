@@ -17,6 +17,7 @@ public sealed class InformationTests : IDisposable
     {
         var admin = _factory.CreateBrowserLikeClient();
         await admin.LoginAsAdminAsync();
+        await AddFolderAsync(admin, "Docs");
 
         var response = await admin.GetAsync("/Information", TestContext.Current.CancellationToken);
         var html = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
@@ -26,10 +27,18 @@ public sealed class InformationTests : IDisposable
         Assert.Contains(System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, html);
         Assert.Contains("main.db", html);
         Assert.Contains("ope.db", html);
-        Assert.Contains("files.db", html);
+
+        // ファイル情報の DB は検索対象フォルダごと。まだ収集されていないフォルダは、その旨を出す。
+        Assert.Contains("ファイル情報: Docs", html);
+        Assert.Contains("folder-1.db", html);
+        Assert.Contains("未収集", html);
         Assert.Contains("SQLite", html);
         Assert.Contains("href=\"/Information\"", html);
     }
+
+    private static Task<HttpResponseMessage> AddFolderAsync(HttpClient admin, string name) =>
+        admin.PostFormAsync("/Folders/Save", "/Folders/Create",
+            [new("Name", name), new("Path", Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar))]);
 
     [Fact]
     public async Task Admin_FilesDbCounts_ComeFromIndexerStatistics_WithNote()
@@ -37,23 +46,24 @@ public sealed class InformationTests : IDisposable
         var ct = TestContext.Current.CancellationToken;
         var admin = _factory.CreateBrowserLikeClient();
         await admin.LoginAsAdminAsync();
+        await AddFolderAsync(admin, "Docs");
         const string Note = "最終収集時点の件数";
 
-        // Indexer の実行前（統計なし）は COUNT(*) で数え、注記は出さない。
+        // Indexer の実行前（DB がない）は件数を出さず、注記も出さない。
         var before = await admin.GetStringAsync("/Information", ct);
-        Assert.Contains("<li>Files: 0</li>", before);
+        Assert.DoesNotContain("<li>Files:", before);
         Assert.DoesNotContain(Note, before);
 
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
-            var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-            var directory = new DirectoryEntry { SearchFolderId = 1, Path = Path.GetTempPath() };
+            await using var files = await _factory.OpenFolderDbAsync(1);
+            var directory = new DirectoryEntry { Path = Path.GetTempPath() };
             files.Directories.Add(directory);
             await files.SaveChangesAsync(ct);
             var now = DateTime.UtcNow;
             files.Files.AddRange(new[] { "a.dat", "b.dat" }.Select(name => new FileEntry
             {
-                SearchFolderId = 1, DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
+                DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
             }));
             await files.SaveChangesAsync(ct);
             await files.Database.ExecuteSqlRawAsync("PRAGMA analysis_limit=1000; ANALYZE;", ct);
@@ -61,6 +71,7 @@ public sealed class InformationTests : IDisposable
 
         var after = await admin.GetStringAsync("/Information", ct);
 
+        Assert.Contains("ファイル情報: Docs", after);
         Assert.Contains("<li>Files: 2 *</li>", after);
         Assert.Contains("<li>Directories: 1 *</li>", after);
         Assert.Contains(Note, after);

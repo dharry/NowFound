@@ -11,6 +11,8 @@
         ? null
         : NowFound.Web.Services.FolderScopeLabel.Build(Model.Folders.FirstOrDefault(f => f.Id == Model.FolderId), Model.FolderPath);
 
+    // 検索は必ず 1 つの検索対象フォルダに対して行う（フォルダごとに DB が別）。フォルダを選ぶまで、入力欄・検索ボタンは使えない。
+    var noFolder = Model.FolderId is null;
     var isAdmin = User.IsInRole("Admin");
     var showSavedPane = Model.CurrentSaved is not null;
     var primaryRow = new ConditionRowModel("0", Model.Conditions[0], false);
@@ -33,15 +35,22 @@
 
         <div class="searchbar-main">
             <button type="button" class="secondary" id="tree-toggle" aria-controls="tree-panel" aria-expanded="true">@L["Search.SidePanel"]</button>
-            <div class="primary" id="primary-condition">
-                <partial name="_ConditionRow" model="primaryRow" />
-            </div>
-            <button type="submit">@L["Search.Submit"]</button>
-            <button type="button" class="secondary" id="detail-toggle" aria-controls="detail-panel" aria-expanded="@detailOpen.ToString().ToLowerInvariant()">@L["Search.DetailToggle"]</button>
-            <button type="button" class="secondary" id="save-open" aria-haspopup="dialog" disabled="@(!Model.HasQuery)"
-                    title="@(Model.HasQuery ? L["Search.Save.TitleEnabled"] : L["Search.Save.TitleDisabled"])">@L["Search.Save.Button"]</button>
+            <fieldset class="searchbar-controls" disabled="@noFolder">
+                <div class="primary" id="primary-condition">
+                    <partial name="_ConditionRow" model="primaryRow" />
+                </div>
+                <button type="submit">@L["Search.Submit"]</button>
+                <button type="button" class="secondary" id="detail-toggle" aria-controls="detail-panel" aria-expanded="@detailOpen.ToString().ToLowerInvariant()">@L["Search.DetailToggle"]</button>
+                <button type="button" class="secondary" id="save-open" aria-haspopup="dialog" disabled="@(!Model.HasQuery)"
+                        title="@(Model.HasQuery ? L["Search.Save.TitleEnabled"] : L["Search.Save.TitleDisabled"])">@L["Search.Save.Button"]</button>
+            </fieldset>
         </div>
+        @if (noFolder)
+        {
+            <p class="muted searchbar-hint" id="searchbar-hint">@L["Search.ChooseFolderHint"]</p>
+        }
 
+        <fieldset class="searchbar-controls" disabled="@noFolder">
         <div class="detail" id="detail-panel" hidden="@(!detailOpen)">
             <div class="field inline">
                 <label for="Operator">@L["Search.Operator.Label"]</label>
@@ -59,6 +68,7 @@
             </div>
             <button type="button" class="secondary" id="add-condition">@L["Search.AddCondition"]</button>
         </div>
+        </fieldset>
     </form>
 
     <partial name="_Flash" />
@@ -74,7 +84,7 @@
     {
         <p class="scope">
             @L["Search.Scope.Label"] <strong>@scopeName</strong>
-            <a href="@Url.Action("Index", "Home", Model.ToRouteValues(1, clearFolder: true))" data-clear-folder="true">@L["Search.Scope.Clear"]</a>
+            <a href="@Url.Action("Index", "Home")" data-clear-folder="true">@L["Search.Scope.Clear"]</a>
         </p>
     }
 
@@ -86,7 +96,8 @@
             </div>
             <div id="pane-folders" role="tabpanel" aria-labelledby="tab-folders" hidden="@showSavedPane">
             <ul id="folder-tree" data-url="@Url.Action("SubFolders", "Home")">
-                <li><a href="@Url.Action("Index", "Home", Model.ToRouteValues(1, clearFolder: true))" class="@(Model.FolderId is null ? "current" : null)" data-clear-folder="true">@L["Search.Tree.All"]</a></li>
+                @* 検索対象フォルダを選び直す（フォルダ一覧へ戻る）。検索条件は持ち越さない。 *@
+                <li><a href="@Url.Action("Index", "Home")" class="@(Model.FolderId is null ? "current" : null)" data-clear-folder="true">@L["Search.Tree.All"]</a></li>
                 @foreach (var folder in Model.Folders)
                 {
                     <li data-folder-id="@folder.Id" data-path="@folder.Path">

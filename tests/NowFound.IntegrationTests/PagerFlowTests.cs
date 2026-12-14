@@ -26,14 +26,14 @@ public sealed class PagerFlowTests : IDisposable
 
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
-            var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-            var directory = new DirectoryEntry { SearchFolderId = 1, Path = root };
+            await using var files = await _factory.OpenFolderDbAsync(1);
+            var directory = new DirectoryEntry { Path = root };
             files.Directories.Add(directory);
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
             var now = DateTime.UtcNow;
             files.Files.AddRange(new[] { "a.dat", "b.dat", "c.dat" }.Select(name => new FileEntry
             {
-                SearchFolderId = 1, DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
+                DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
             }));
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
@@ -88,14 +88,14 @@ public sealed class PagerFlowTests : IDisposable
                 System.Linq.Queryable.OrderByDescending(appDb.SearchFolders, f => f.Id),
                 TestContext.Current.CancellationToken)).Id;
 
-            var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-            var directory = new DirectoryEntry { SearchFolderId = folderId, Path = root };
+            await using var files = await _factory.OpenFolderDbAsync(folderId);
+            var directory = new DirectoryEntry { Path = root };
             files.Directories.Add(directory);
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
             var now = DateTime.UtcNow;
             files.Files.AddRange(new[] { "x1.dat", "x2.dat", "x3.dat" }.Select(name => new FileEntry
             {
-                SearchFolderId = folderId, DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
+                DirectoryId = directory.Id, Name = name, Extension = "dat", Size = 1, ModifiedAt = now, CreatedAt = now,
             }));
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         }

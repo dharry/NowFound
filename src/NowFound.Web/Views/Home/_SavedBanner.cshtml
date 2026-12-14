@@ -8,7 +8,7 @@
     <div class="saved-banner" role="status" data-incremental-swap="banner">
         <span>@L["Search.Saved.Label"] <strong>@current.Name</strong> <span class="chip">@(current.IsPublic ? L["Search.Public"] : L["Search.Private"])</span></span>
         <span class="saved-banner-actions">
-            @if (current.CanEdit)
+            @if (current.CanEdit && Model.FolderId is not null)
             {
                 <form asp-controller="SavedSearches" asp-action="Overwrite" asp-route-id="@current.Id" method="post">
                     <partial name="_QueryFields" model="Model" />

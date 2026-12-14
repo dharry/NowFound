@@ -39,7 +39,15 @@ if (builder.Configuration.GetValue(WebLogging.ConfigurationKey, true))
 string ResolveDb(string name, string fallback) =>
     SqliteDataSource.Resolve(builder.Configuration.GetConnectionString(name) ?? fallback, builder.Environment.ContentRootPath);
 
-// files.db を読むときの mmap_size（MB）。0 で無効。範囲外は既定値にする。
+// 検索対象フォルダごとの DB（folder-{Id}.db）を置くディレクトリ。相対パスは、ほかの DB と同じく ContentRoot から解決する。
+string ResolveDirectory(string key, string fallback)
+{
+    var configured = builder.Configuration[key];
+    var path = string.IsNullOrWhiteSpace(configured) ? fallback : configured;
+    return Path.GetFullPath(path, builder.Environment.ContentRootPath);
+}
+
+// フォルダごとの DB を読むときの mmap_size（MB）。0 で無効。範囲外は既定値にする。
 var filesDbMmapSizeMb = builder.Configuration.GetValue("Database:FilesDbMmapSizeMB", DependencyInjection.DefaultFilesDbMmapSizeBytes / (1024 * 1024));
 var filesDbMmapSizeBytes = filesDbMmapSizeMb is >= 0 and <= 4096
     ? filesDbMmapSizeMb * 1024 * 1024
@@ -47,7 +55,7 @@ var filesDbMmapSizeBytes = filesDbMmapSizeMb is >= 0 and <= 4096
 
 builder.Services.AddInfrastructure(
     ResolveDb("MainDb", "Data Source=main.db"),
-    ResolveDb("FilesDb", "Data Source=files.db"),
+    ResolveDirectory("Database:FilesDirectory", "files"),
     ResolveDb("OperationLogDb", "Data Source=ope.db"),
     filesDbMmapSizeBytes);
 
@@ -155,9 +163,7 @@ try
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.MigrateAsync();
 
-        // files.db のスキーマのみ用意する（中身は Indexer が作る）。既存の files.db へのマイグレーションは
-        // 件数次第で分単位かかるため Indexer に任せ、ここでは新規のときだけ作る。
-        await FilesDbSchema.CreateIfNewAsync(scope.ServiceProvider.GetRequiredService<FilesDbContext>());
+        // 検索対象フォルダごとの DB（folder-{Id}.db）は、Indexer が作ってマイグレーションする（Web は作らない）。
 
         await scope.ServiceProvider.GetRequiredService<OperationLogDbContext>().Database.MigrateAsync();
 

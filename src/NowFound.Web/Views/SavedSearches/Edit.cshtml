@@ -49,8 +49,8 @@
             <legend>@L["SavedSearches.Edit.Query"]</legend>
             <div class="field inline">
                 <label for="FolderId">@L["SavedSearches.Edit.Folder"]</label>
-                <select id="FolderId" name="FolderId">
-                    <option value="" selected="@(Model.FolderId is null)">@L["SavedSearches.Edit.FolderAll"]</option>
+                <select id="FolderId" name="FolderId" required>
+                    <option value="" selected="@(Model.FolderId is null)">@L["SavedSearches.Edit.FolderChoose"]</option>
                     @foreach (var folder in Model.Folders)
                     {
                         <option value="@folder.Id" selected="@(Model.FolderId == folder.Id)">@folder.Name (@folder.Path)</option>

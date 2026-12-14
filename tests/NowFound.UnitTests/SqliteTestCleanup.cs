@@ -23,4 +23,42 @@ internal static class SqliteTestCleanup
             File.Delete(dbPath + suffix);
         }
     }
+
+    /// <summary>
+    /// 検索対象フォルダごとの DB（<see cref="NowFound.Infrastructure.Data.FilesDbFactory"/> が開くもの）の接続プールだけを閉じる。
+    /// 開き方（読み取り用 / 書き込み用）ごとに別のプールになるので、両方を閉じる。ほかのテストの接続は巻き込まない。
+    /// </summary>
+    public static void ReleaseFolderDatabasePools(string dbPath)
+    {
+        foreach (var mode in new[] { SqliteOpenMode.ReadWrite, SqliteOpenMode.ReadWriteCreate })
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = mode }.ToString());
+            SqliteConnection.ClearPool(connection);
+        }
+
+        ReleasePool(dbPath);
+    }
+
+    /// <summary>ディレクトリ内の DB の接続プールを閉じてから、ディレクトリごと削除する（検索対象フォルダごとの DB を置くディレクトリ用）。</summary>
+    public static void DeleteDirectory(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return;
+        }
+
+        foreach (var db in Directory.EnumerateFiles(directory, "*.db"))
+        {
+            ReleaseFolderDatabasePools(db);
+        }
+
+        try
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // 後始末に失敗しても、テストの結果には影響させない（一時ディレクトリ）。
+        }
+    }
 }

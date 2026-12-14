@@ -30,7 +30,7 @@ public sealed class OwnerConditionTests : IAsyncLifetime
         await settings.SaveFolderAsync(new FolderEdit { Name = "Owner", Path = Root });
         _folderId = (await settings.ListFoldersAsync()).Single().Id;
 
-        var seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
+        var seeder = new FilesSeeder(sp.GetRequiredService<IFilesDbFactory>());
         await seeder.AddAsync(_folderId, Root, "a.txt", "txt", 1, owner: @"CORP\Alice");
         await seeder.AddAsync(_folderId, Root, "b.txt", "txt", 1, owner: @"CORP\Bob");
         await seeder.AddAsync(_folderId, Root, "c.txt", "txt", 1, owner: "alice_100%");

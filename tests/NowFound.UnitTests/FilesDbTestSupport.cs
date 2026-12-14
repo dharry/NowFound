@@ -36,48 +36,73 @@ internal static class FilesDbTestExtensions
         });
 }
 
-/// <summary>files.db にテスト用のエントリを直接投入する（フォルダ・オーナーは必要に応じて作る）。</summary>
-internal sealed class FilesSeeder(FilesDbContext db)
+/// <summary>
+/// 検索対象フォルダごとの DB（folder-{Id}.db）にテスト用のエントリを直接投入する。
+/// 引数のフォルダ Id の DB を、なければ作って（マイグレーションして）使う。フォルダパス・オーナーは必要に応じて作る。
+/// </summary>
+internal sealed class FilesSeeder(IFilesDbFactory factory) : IAsyncDisposable
 {
+    private readonly Dictionary<int, FilesDbContext> _databases = [];
     private readonly Dictionary<(int Folder, string Path), int> _directories = [];
-    private readonly Dictionary<string, int> _owners = [];
+    private readonly Dictionary<(int Folder, string Name), int> _owners = [];
 
     public async Task AddAsync(
         int folderId, string folderPath, string name, string extension = "", long? size = null,
         DateTime? modified = null, string? owner = null, bool isDirectory = false)
     {
+        var db = await DatabaseAsync(folderId);
         var modifiedAt = modified ?? DateTime.UtcNow;
         db.Files.Add(new FileEntry
         {
-            SearchFolderId = folderId,
-            DirectoryId = await DirectoryIdAsync(folderId, folderPath),
+            DirectoryId = await DirectoryIdAsync(db, folderId, folderPath),
             Name = name,
             IsDirectory = isDirectory,
             Size = isDirectory ? null : size,
             Extension = extension,
-            OwnerId = owner is null ? null : await OwnerIdAsync(owner),
+            OwnerId = owner is null ? null : await OwnerIdAsync(db, folderId, owner),
             ModifiedAt = modifiedAt,
             CreatedAt = modifiedAt.AddDays(-1),
         });
         await db.SaveChangesAsync();
     }
 
-    private async Task<int> DirectoryIdAsync(int folderId, string path)
+    /// <summary>フォルダの DB（なければ作る）。シーダーが破棄するまで開いている。</summary>
+    public async Task<FilesDbContext> DatabaseAsync(int folderId)
+    {
+        if (!_databases.TryGetValue(folderId, out var db))
+        {
+            db = _databases[folderId] = await factory.OpenForWriteAsync(folderId);
+        }
+
+        return db;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var db in _databases.Values)
+        {
+            await db.DisposeAsync();
+        }
+
+        _databases.Clear();
+    }
+
+    private async Task<int> DirectoryIdAsync(FilesDbContext db, int folderId, string path)
     {
         if (_directories.TryGetValue((folderId, path), out var id))
         {
             return id;
         }
 
-        var entity = new DirectoryEntry { SearchFolderId = folderId, Path = path };
+        var entity = new DirectoryEntry { Path = path };
         db.Directories.Add(entity);
         await db.SaveChangesAsync();
         return _directories[(folderId, path)] = entity.Id;
     }
 
-    private async Task<int> OwnerIdAsync(string name)
+    private async Task<int> OwnerIdAsync(FilesDbContext db, int folderId, string name)
     {
-        if (_owners.TryGetValue(name, out var id))
+        if (_owners.TryGetValue((folderId, name), out var id))
         {
             return id;
         }
@@ -85,6 +110,6 @@ internal sealed class FilesSeeder(FilesDbContext db)
         var entity = new OwnerEntry { Name = name };
         db.Owners.Add(entity);
         await db.SaveChangesAsync();
-        return _owners[name] = entity.Id;
+        return _owners[(folderId, name)] = entity.Id;
     }
 }

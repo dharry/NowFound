@@ -387,6 +387,10 @@ table.hide-col-ip [data-col="ip"] {
 }
 
 .searchbar-main { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* 検索対象フォルダを選ぶまで、入力欄と検索ボタンを無効にするための fieldset。見た目の枠・余白は持たせず、中身をそのまま並べる。 */
+.searchbar-controls { display: contents; border: 0; padding: 0; margin: 0; min-width: 0; }
+.searchbar-controls:disabled { opacity: 0.6; }
+.searchbar-hint { margin: 4px 0 0; }
 .primary { flex: 1; min-width: 280px; }
 .condition { display: flex; gap: 8px; align-items: center; }
 .condition > select { width: 130px; flex-shrink: 0; }

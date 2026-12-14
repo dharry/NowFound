@@ -23,14 +23,14 @@ public sealed class FolderOverviewFlowTests : IDisposable
         await admin.PostFormAsync("/Folders/Save", "/Folders/Create", [new("Name", "Temp"), new("Path", root)]);
 
         await using var scope = _factory.Services.CreateAsyncScope();
-        var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-        var directory = new DirectoryEntry { SearchFolderId = 1, Path = root };
+        await using var files = await _factory.OpenFolderDbAsync(1);
+        var directory = new DirectoryEntry { Path = root };
         files.Directories.Add(directory);
         await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         var now = DateTime.UtcNow;
         files.Files.Add(new FileEntry
         {
-            SearchFolderId = 1, DirectoryId = directory.Id, Name = Marker, Extension = "txt", Size = 1, ModifiedAt = now, CreatedAt = now,
+            DirectoryId = directory.Id, Name = Marker, Extension = "txt", Size = 1, ModifiedAt = now, CreatedAt = now,
         });
         await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         return admin;
@@ -77,7 +77,7 @@ public sealed class FolderOverviewFlowTests : IDisposable
     {
         var admin = await AdminWithOneFolderAsync();
 
-        var html = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=overview-marker", TestContext.Current.CancellationToken);
+        var html = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=overview-marker", TestContext.Current.CancellationToken);
 
         Assert.DoesNotContain("class=\"folder-overview\"", html);
         Assert.Contains(Marker, html);

@@ -3,12 +3,12 @@ using System.Globalization;
 namespace NowFound.Indexer;
 
 /// <summary>
-/// 同じ files.db に対して Indexer が同時に動かないようにするロック。
-/// files.db の隣のロックファイル（files.db.indexer.lock）を共有なしで開いたままにする。
+/// 同じフォルダの DB に対して Indexer が同時に動かないようにするロック。
+/// DB の隣のロックファイル（folder-{Id}.db.indexer.lock）を共有なしで開いたままにする。
 /// </summary>
 /// <remarks>
 /// 判定はファイルの有無ではなく「開けるか」で行うため、異常終了してファイルが残っても次の実行を妨げない
-/// （プロセスが終われば OS が開いていたファイルを閉じる）。別の files.db に対する実行は止めない。
+/// （プロセスが終われば OS が開いていたファイルを閉じる）。別のフォルダの DB に対する実行は止めない。
 /// 毎時のタスクと毎日のフル走査のタスクは別のタスクなので、タスクスケジューラの設定だけでは同時実行を防げない。
 /// </remarks>
 public sealed class IndexerLock : IDisposable
@@ -24,11 +24,11 @@ public sealed class IndexerLock : IDisposable
     /// <summary>ロックファイルのパス。</summary>
     public string LockFilePath { get; }
 
-    /// <summary>files.db に対するロックファイルのパス。</summary>
+    /// <summary>DB に対するロックファイルのパス。</summary>
     public static string LockFilePathFor(string filesDbPath) => Path.GetFullPath(filesDbPath) + ".indexer.lock";
 
     /// <summary>
-    /// ロックを取る。別の Indexer が同じ files.db で動いていれば null。
+    /// ロックを取る。別の Indexer が同じ DB で動いていれば null。
     /// ロックファイルを置くフォルダがないなど、それ以外の理由で開けない場合は例外を投げる。
     /// </summary>
     public static IndexerLock? TryAcquire(string filesDbPath)

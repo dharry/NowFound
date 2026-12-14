@@ -1,5 +1,8 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NowFound.Infrastructure.Data;
 
 namespace NowFound.IntegrationTests;
 
@@ -30,7 +33,7 @@ public sealed partial class SavedSearchFlowTests : IDisposable
 
     /// <summary>検索画面の「保存」ダイアログと同じ内容を送る。保存後の遷移先 URL と、採番された ID を返す。</summary>
     private static async Task<(HttpResponseMessage Response, int? Id)> SaveAsync(
-        HttpClient client, string name, bool isPublic = false, string keyword = "report", bool pinned = false)
+        HttpClient client, string name, bool isPublic = false, string keyword = "report", bool pinned = false, int? folderId = 1)
     {
         List<KeyValuePair<string, string>> fields =
         [
@@ -43,6 +46,11 @@ public sealed partial class SavedSearchFlowTests : IDisposable
         if (pinned)
         {
             fields.Add(new("IsPinned", "true"));
+        }
+
+        if (folderId is { } folder)
+        {
+            fields.Add(new("FolderId", folder.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         if (keyword.Length > 0)
@@ -98,7 +106,7 @@ public sealed partial class SavedSearchFlowTests : IDisposable
         await SaveAsync(admin, "サイドに出る検索");
 
         var empty = await admin.GetStringAsync("/", TestContext.Current.CancellationToken);
-        var withQuery = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
+        var withQuery = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
 
         Assert.Contains("サイドに出る検索", empty);
         Assert.Matches("id=\"save-open\"[^>]*disabled", empty);
@@ -107,17 +115,29 @@ public sealed partial class SavedSearchFlowTests : IDisposable
     }
 
     [Fact]
-    public async Task Save_WithoutAnyCondition_IsRejectedWithMessage()
+    public async Task Save_WithoutAFolder_IsRejectedWithMessage()
     {
         var admin = await AdminAsync();
 
-        var (response, id) = await SaveAsync(admin, "empty", keyword: "");
+        // 検索は検索対象フォルダごと。条件があっても、フォルダを指定していなければ保存できない。
+        var (response, id) = await SaveAsync(admin, "empty", keyword: "report", folderId: null);
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Null(id);
         var page = await admin.GetStringAsync(response.Headers.Location!.ToString(), TestContext.Current.CancellationToken);
-        Assert.Contains("保存できる検索条件がありません", page);
+        Assert.Contains("保存するには、検索するフォルダを選んでください", page);
         Assert.DoesNotContain("empty", await admin.GetStringAsync("/SavedSearches", TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Save_WithAFolderAndNoCondition_IsAllowed()
+    {
+        var admin = await AdminAsync();
+
+        var (response, id) = await SaveAsync(admin, "folder-only", keyword: "");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.NotNull(id);
     }
 
     [Fact]
@@ -179,13 +199,51 @@ public sealed partial class SavedSearchFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task ASearchSavedWithoutAFolder_OpensTheFolderList_KeepingItsConditions_AndCannotBeOverwrittenUntilAFolderIsChosen()
+    {
+        var admin = await AdminAsync();
+        await admin.PostFormAsync("/Folders/Save", "/Folders/Create",
+            [new("Name", "Docs"), new("Path", Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar))]);
+        var (_, id) = await SaveAsync(admin, "旧形式", keyword: "legacy-word");
+
+        // フォルダごとに DB を分ける前に保存した検索（フォルダなし）にする。
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var json = NowFound.Application.Search.SavedQueryJson.Serialize(new NowFound.Application.Search.SavedQuery(
+                NowFound.Application.Search.SearchOperator.And,
+                [new NowFound.Application.Search.SearchCondition { Field = NowFound.Application.Search.SearchField.FileName, Text = "legacy-word" }],
+                null, null, NowFound.Application.Search.SearchSortKey.Path, false));
+            await db.SavedSearches.Where(x => x.Id == id)
+                .ExecuteUpdateAsync(u => u.SetProperty(x => x.QueryJson, json), TestContext.Current.CancellationToken);
+        }
+
+        var run = await admin.GetAsync($"/SavedSearches/Run?id={id}", TestContext.Current.CancellationToken);
+        var page = await admin.GetStringAsync(run.Headers.Location!.ToString(), TestContext.Current.CancellationToken);
+
+        // 検索は実行せず、条件を残したままフォルダ一覧を出し、フォルダを選ぶよう案内する。
+        Assert.Contains("検索するフォルダを選んでください", page);
+        Assert.Contains("value=\"legacy-word\"", page);
+        Assert.Contains("folder-overview", page);
+        Assert.Contains("旧形式", page);
+        Assert.Matches("<fieldset class=\"searchbar-controls\" disabled", page);
+
+        // フォルダを選ぶリンクは、保存した検索の条件を持ち越す。
+        Assert.Matches(@"href=""/[^""]*Conditions(%5B|\[)0(%5D|\])\.Text=legacy-word[^""]*""[^>]*data-folder-id=""", page);
+
+        // フォルダを選ぶまでは、上書き保存の操作を出さない。
+        Assert.DoesNotContain("SavedSearches/Overwrite", page);
+    }
+
+    [Fact]
     public async Task Overwrite_ReplacesConditions_AndKeepsTheName()
     {
         var admin = await AdminAsync();
         var (_, id) = await SaveAsync(admin, "更新対象", keyword: "before");
 
-        var overwrite = await admin.PostFormAsync($"/SavedSearches/Overwrite?id={id}", $"/?Saved={id}&Conditions[0].Field=FileName&Conditions[0].Text=before",
+        var overwrite = await admin.PostFormAsync($"/SavedSearches/Overwrite?id={id}", $"/?FolderId=1&Saved={id}&Conditions[0].Field=FileName&Conditions[0].Text=before",
         [
+            new("FolderId", "1"),
             new("Operator", "Or"),
             new("Sort", "Name"),
             new("Desc", "true"),
@@ -231,6 +289,7 @@ public sealed partial class SavedSearchFlowTests : IDisposable
 
     private static KeyValuePair<string, string>[] KeywordFields(string keyword) =>
     [
+        new("FolderId", "1"),
         new("Operator", "And"),
         new("Sort", "Path"),
         new("Desc", "false"),
@@ -251,7 +310,7 @@ public sealed partial class SavedSearchFlowTests : IDisposable
 
         var saved = await admin.PostFormAsync("/SavedSearches/Save", $"/SavedSearches/Edit/{id}",
         [
-            new("Id", id.ToString()!), new("Name", "条件編集"), new("IsPublic", "false"),
+            new("Id", id.ToString()!), new("Name", "条件編集"), new("IsPublic", "false"), new("FolderId", "1"),
             new("Operator", "Or"), new("Sort", "Name"), new("Desc", "true"),
             new("Conditions[0].Field", "Extension"), new("Conditions[0].Text", "pdf"),
             new("Conditions[1].Field", "FileName"), new("Conditions[1].Text", "memo"),
@@ -302,7 +361,7 @@ public sealed partial class SavedSearchFlowTests : IDisposable
     public async Task RunningASavedSearch_IsLoggedWithItsName()
     {
         var admin = await AdminAsync();
-        var (_, id) = await SaveAsync(admin, "ログ確認", keyword: "logged-word");
+        var (_, id) = await SaveAsync(admin, "ログ確認", keyword: "logged-word", folderId: 1);
         var run = await admin.GetAsync($"/SavedSearches/Run?id={id}", TestContext.Current.CancellationToken);
         await admin.GetAsync(run.Headers.Location, TestContext.Current.CancellationToken);
 

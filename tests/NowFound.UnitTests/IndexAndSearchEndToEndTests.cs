@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NowFound.Application.Search;
 using NowFound.Application.Settings;
 using NowFound.Application.Users;
+using NowFound.Indexer;
 using NowFound.Infrastructure.Data;
 using NowFound.Infrastructure.Indexing;
 
@@ -36,9 +37,14 @@ public sealed class IndexAndSearchEndToEndTests : IAsyncLifetime
         await settings.SaveFolderAsync(new FolderEdit { Name = "E2E", Path = _root });
         _folderId = (await settings.ListFoldersAsync()).Single().Id;
 
-        var targets = await IndexSynchronizer.LoadTargetsAsync(sp.GetRequiredService<AppDbContext>());
-        await new IndexSynchronizer(new FileScanner(), batchSize: 3, racyWindow: TimeSpan.Zero)
-            .SyncAllAsync(sp.GetRequiredService<FilesDbContext>(), targets);
+        await CollectAsync();
+    }
+
+    /// <summary>Indexer と同じ流れで、検索対象フォルダの DB（folder-{Id}.db）を収集する。</summary>
+    private async Task CollectAsync()
+    {
+        var targets = await IndexSynchronizer.LoadTargetsAsync(_scope.ServiceProvider.GetRequiredService<AppDbContext>());
+        await new IndexRunner(_host.FilesFactory, new FileScanner()).RunAsync(targets, [], full: false);
     }
 
     public async ValueTask DisposeAsync()
@@ -137,6 +143,27 @@ public sealed class IndexAndSearchEndToEndTests : IAsyncLifetime
 
         Assert.Contains(byFolder.Items, i => i.Name == "x.txt" && i.FolderPath.EndsWith("a b"));
         Assert.Equal(["z.log"], byExtension.Items.Select(i => i.Name));
+    }
+
+    [Fact]
+    public async Task TheCollectedDatabase_IsTheFolderDatabaseFile()
+    {
+        Assert.True(File.Exists(Path.Combine(_host.FilesDirectory, $"folder-{_folderId}.db")));
+        Assert.Equal([_folderId], _host.FilesFactory.ExistingFolderIds());
+    }
+
+    [Fact]
+    public async Task ASecondRun_PicksUpChangesAndRemovals_ThroughTheFolderDatabase()
+    {
+        File.Delete(Path.Combine(_root, "top.txt"));
+        await File.WriteAllTextAsync(Path.Combine(_root, "a", "new-file.txt"), "x", TestContext.Current.CancellationToken);
+
+        await CollectAsync();
+
+        var names = (await SearchAsync()).Items.Select(i => i.Name).ToList();
+        Assert.DoesNotContain("top.txt", names);
+        Assert.Contains("new-file.txt", names);
+        Assert.Equal(["new-file.txt"], (await SearchAsync([C(SearchField.FileName, "new-file")])).Items.Select(i => i.Name));
     }
 
     [Fact]

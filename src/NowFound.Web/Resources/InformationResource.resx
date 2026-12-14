@@ -34,7 +34,7 @@
     <value>サイズ</value>
   </data>
   <data name="Information.Db.files" xml:space="preserve">
-    <value>files.db（ファイル情報）</value>
+    <value>ファイル情報</value>
   </data>
   <data name="Information.Db.main" xml:space="preserve">
     <value>main.db（ユーザー・設定）</value>
@@ -47,6 +47,12 @@
   </data>
   <data name="Information.Db.FromStatistics" xml:space="preserve">
     <value>* 最終収集時点の件数（Indexer が収集の最後に記録した統計情報）。それ以外は現在の件数（COUNT(*)）。</value>
+  </data>
+  <data name="Information.Db.NotIndexed" xml:space="preserve">
+    <value>未収集（Indexer がまだ収集していません）</value>
+  </data>
+  <data name="Information.Db.LastScan" xml:space="preserve">
+    <value>最終収集: {0}</value>
   </data>
   <data name="Information.Framework" xml:space="preserve">
     <value>稼働している .NET</value>

@@ -49,20 +49,24 @@ public sealed class SearchServiceTests : IAsyncLifetime
         _otherFolderId = folders.Single(f => f.Name == "Other").Id;
         await settings.SaveGroupAsync(new GroupEdit { Name = "G", UserIds = [_memberId], FolderIds = [_folderId] });
 
-        var seeder = _seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
+        var seeder = _seeder = new FilesSeeder(sp.GetRequiredService<IFilesDbFactory>());
         await seeder.AddAsync(_folderId, Root, "report-2026.xlsx", "xlsx", 100, Utc(2026, 1, 10), "alice");
         await seeder.AddAsync(_folderId, Root, "memo.txt", "txt", 5, Utc(2026, 3, 1), "bob");
         await seeder.AddAsync(_folderId, P(Root, "reports"), "summary.docx", "docx", 50, Utc(2026, 2, 1), "alice");
         await seeder.AddAsync(_folderId, P(Root, "reports", "old"), "a.txt", "txt", 1, Utc(2025, 5, 1));
         await seeder.AddAsync(_folderId, Root, "reports", isDirectory: true);
         await seeder.AddAsync(_folderId, P(Root, "reports"), "old", isDirectory: true);
-        await seeder.AddAsync(_otherFolderId, OtherRoot, "secret-report.txt", "txt", 9, Utc(2026, 4, 1));
+        await seeder.AddAsync(_folderId, Root, "secret-report.txt", "txt", 9, Utc(2026, 4, 1));
+
+        // 検索対象フォルダごとに DB が別。割り当てのないフォルダ（Other）の DB には、別のエントリを置く。
+        await seeder.AddAsync(_otherFolderId, OtherRoot, "hidden-file.txt", "txt", 9, Utc(2026, 4, 1));
     }
 
     private static DateTime Utc(int year, int month, int day) => new(year, month, day, 0, 0, 0, DateTimeKind.Utc);
 
     public async ValueTask DisposeAsync()
     {
+        await _seeder.DisposeAsync();
         _scope.Dispose();
         await _host.DisposeAsync();
     }
@@ -70,18 +74,19 @@ public sealed class SearchServiceTests : IAsyncLifetime
     private static SearchCondition C(SearchField field, string? text = null, DateTime? from = null, DateTime? to = null) =>
         new() { Field = field, Text = text, From = from, To = to };
 
+    /// <summary>検索は必ず 1 つの検索対象フォルダの DB を引く。フォルダを省略したときは Main フォルダ。</summary>
     private async Task<List<string>> NamesAsync(
         string userId, bool isAdmin, SearchOperator op, int? folderId = null, string? path = null, params SearchCondition[] conditions)
     {
-        var page = await _search.SearchAsync(new SearchRequest(userId, isAdmin, conditions, op, folderId, path, 1));
+        var page = await _search.SearchAsync(new SearchRequest(userId, isAdmin, conditions, op, folderId ?? _folderId, path, 1));
         return page.Items.Select(i => i.Name).OrderBy(n => n).ToList();
     }
 
     [Fact]
     public async Task Search_ReportsElapsedTime_ForHitsAndForNoHits()
     {
-        var hit = await _search.SearchAsync(new SearchRequest(_adminId, true, [C(SearchField.FileName, "report")], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
-        var none = await _search.SearchAsync(new SearchRequest(_adminId, true, [C(SearchField.FileName, "no-such-file-zzz")], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+        var hit = await _search.SearchAsync(new SearchRequest(_adminId, true, [C(SearchField.FileName, "report")], SearchOperator.And, _folderId, null, 1), TestContext.Current.CancellationToken);
+        var none = await _search.SearchAsync(new SearchRequest(_adminId, true, [C(SearchField.FileName, "no-such-file-zzz")], SearchOperator.And, _folderId, null, 1), TestContext.Current.CancellationToken);
 
         Assert.NotNull(hit.Elapsed);
         Assert.True(hit.Elapsed > TimeSpan.Zero);
@@ -90,17 +95,18 @@ public sealed class SearchServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Admin_NoConditions_SeesAllFolders()
+    public async Task Admin_NoConditions_SeesEverythingInTheFolder_AndInTheOtherFolderDatabase()
     {
         Assert.Equal(7, (await NamesAsync(_adminId, true, SearchOperator.And)).Count);
+        Assert.Equal(["hidden-file.txt"], await NamesAsync(_adminId, true, SearchOperator.And, _otherFolderId));
     }
 
     [Fact]
     public async Task Member_SeesOnlyAssignedFolders_Outsider_SeesNothing()
     {
-        var member = await NamesAsync(_memberId, false, SearchOperator.And, null, null, C(SearchField.FileName, "report"));
-        Assert.DoesNotContain("secret-report.txt", member);
+        var member = await NamesAsync(_memberId, false, SearchOperator.And, _folderId, null, C(SearchField.FileName, "report"));
         Assert.Contains("report-2026.xlsx", member);
+        Assert.DoesNotContain("hidden-file.txt", await NamesAsync(_memberId, false, SearchOperator.And, _otherFolderId));
 
         Assert.Empty(await NamesAsync(_outsiderId, false, SearchOperator.And));
         Assert.Empty(await _search.GetAccessibleFoldersAsync(_outsiderId, false, TestContext.Current.CancellationToken));
@@ -118,7 +124,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task FileName_Fts_PartialMatchIsCaseInsensitive()
     {
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.FileName, "REPORT"));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.FileName, "REPORT"));
 
         Assert.Equal(["report-2026.xlsx", "reports", "secret-report.txt"], names);
     }
@@ -126,7 +132,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task FileName_ShortTerm_UsesLike()
     {
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.FileName, "me"));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.FileName, "me"));
 
         Assert.Equal(["memo.txt"], names);
     }
@@ -134,15 +140,15 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task FileName_QuoteAndLikeWildcardsAreTreatedLiterally()
     {
-        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.FileName, "\"report")));
-        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.FileName, "%")));
-        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.FileName, "_")));
+        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.FileName, "\"report")));
+        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.FileName, "%")));
+        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.FileName, "_")));
     }
 
     [Fact]
     public async Task FolderName_MatchesFolderPath()
     {
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.FolderName, "reports"));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.FolderName, "reports"));
 
         Assert.Equal(["a.txt", "old", "summary.docx"], names);
     }
@@ -150,7 +156,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task Extension_AcceptsMultipleWithDots()
     {
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.Extension, ".XLSX, docx"));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.Extension, ".XLSX, docx"));
 
         Assert.Equal(["report-2026.xlsx", "summary.docx"], names);
     }
@@ -158,8 +164,8 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task All_MatchesNameFolderAndExtension()
     {
-        var byExt = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "docx"));
-        var byFolder = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "old"));
+        var byExt = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "docx"));
+        var byFolder = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "old"));
 
         Assert.Equal(["summary.docx"], byExt);
         Assert.Equal(["a.txt", "old"], byFolder);
@@ -168,7 +174,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task DateRange_IsInclusiveOfEndDay()
     {
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null,
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null,
             C(SearchField.ModifiedDate, from: new DateTime(2026, 1, 10), to: new DateTime(2026, 2, 1)));
 
         Assert.Equal(["report-2026.xlsx", "summary.docx"], names);
@@ -179,8 +185,8 @@ public sealed class SearchServiceTests : IAsyncLifetime
     {
         SearchCondition[] conditions = [C(SearchField.FileName, "report"), C(SearchField.Extension, "txt")];
 
-        var and = await NamesAsync(_adminId, true, SearchOperator.And, null, null, conditions);
-        var or = await NamesAsync(_adminId, true, SearchOperator.Or, null, null, conditions);
+        var and = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, conditions);
+        var or = await NamesAsync(_adminId, true, SearchOperator.Or, _folderId, null, conditions);
 
         Assert.Equal(["secret-report.txt"], and);
         Assert.Equal(["a.txt", "memo.txt", "report-2026.xlsx", "reports", "secret-report.txt"], or);
@@ -192,7 +198,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null,
             C(SearchField.FileName, "  "), C(SearchField.ModifiedDate), C(SearchField.Extension, "txt"));
 
-        Assert.Equal(["a.txt", "memo.txt"], names);
+        Assert.Equal(["a.txt", "memo.txt", "secret-report.txt"], names);
     }
 
     [Fact]
@@ -231,16 +237,16 @@ public sealed class SearchServiceTests : IAsyncLifetime
     [Fact]
     public async Task Sort_ByColumn_AscendingAndDescending()
     {
-        Assert.Equal(["a.txt", "memo.txt", "report-2026.xlsx", "summary.docx"], await SortedNamesAsync(SearchSortKey.Name, false));
-        Assert.Equal(["summary.docx", "report-2026.xlsx", "memo.txt", "a.txt"], await SortedNamesAsync(SearchSortKey.Name, true));
-        Assert.Equal(["a.txt", "memo.txt", "summary.docx", "report-2026.xlsx"], await SortedNamesAsync(SearchSortKey.Size, false));
-        Assert.Equal(["report-2026.xlsx", "summary.docx", "memo.txt", "a.txt"], await SortedNamesAsync(SearchSortKey.Size, true));
-        Assert.Equal(["a.txt", "report-2026.xlsx", "summary.docx", "memo.txt"], await SortedNamesAsync(SearchSortKey.Modified, false));
-        Assert.Equal(["memo.txt", "summary.docx", "report-2026.xlsx", "a.txt"], await SortedNamesAsync(SearchSortKey.Modified, true));
+        Assert.Equal(["a.txt", "memo.txt", "report-2026.xlsx", "secret-report.txt", "summary.docx"], await SortedNamesAsync(SearchSortKey.Name, false));
+        Assert.Equal(["summary.docx", "secret-report.txt", "report-2026.xlsx", "memo.txt", "a.txt"], await SortedNamesAsync(SearchSortKey.Name, true));
+        Assert.Equal(["a.txt", "memo.txt", "secret-report.txt", "summary.docx", "report-2026.xlsx"], await SortedNamesAsync(SearchSortKey.Size, false));
+        Assert.Equal(["report-2026.xlsx", "summary.docx", "secret-report.txt", "memo.txt", "a.txt"], await SortedNamesAsync(SearchSortKey.Size, true));
+        Assert.Equal(["a.txt", "report-2026.xlsx", "summary.docx", "memo.txt", "secret-report.txt"], await SortedNamesAsync(SearchSortKey.Modified, false));
+        Assert.Equal(["secret-report.txt", "memo.txt", "summary.docx", "report-2026.xlsx", "a.txt"], await SortedNamesAsync(SearchSortKey.Modified, true));
 
         var byExtension = await _search.SearchAsync(new SearchRequest(
             _adminId, true, [C(SearchField.Extension, "txt,xlsx,docx")], SearchOperator.And, _folderId, null, 1, SearchSortKey.Extension, false), TestContext.Current.CancellationToken);
-        Assert.Equal(["docx", "txt", "txt", "xlsx"], byExtension.Items.Select(i => i.Extension));
+        Assert.Equal(["docx", "txt", "txt", "txt", "xlsx"], byExtension.Items.Select(i => i.Extension));
     }
 
     [Fact]
@@ -249,7 +255,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var names = await SortedNamesAsync(SearchSortKey.Folder, false);
 
         // Root 直下 → reports → reports/old の順（フォルダパス昇順）。
-        Assert.Equal(["memo.txt", "report-2026.xlsx", "summary.docx", "a.txt"], names);
+        Assert.Equal(["memo.txt", "report-2026.xlsx", "secret-report.txt", "summary.docx", "a.txt"], names);
     }
 
     [Fact]
@@ -259,7 +265,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
             _adminId, true, [C(SearchField.Extension, "txt,xlsx,docx")], SearchOperator.And, _folderId, null, 1, SearchSortKey.Owner, false), TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [("a.txt", null), ("report-2026.xlsx", "alice"), ("summary.docx", "alice"), ("memo.txt", "bob")],
+            [("secret-report.txt", null), ("a.txt", null), ("report-2026.xlsx", "alice"), ("summary.docx", "alice"), ("memo.txt", "bob")],
             page.Items.Select(i => (i.Name, i.Owner)));
 
         var descending = await _search.SearchAsync(new SearchRequest(
@@ -276,14 +282,14 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var page2 = await _search.SearchAsync(new SearchRequest(
             _adminId, true, [C(SearchField.Extension, "txt,xlsx,docx")], SearchOperator.And, _folderId, null, 2, SearchSortKey.Size, true), TestContext.Current.CancellationToken);
 
-        Assert.Equal(["memo.txt", "a.txt"], page2.Items.Select(i => i.Name));
+        Assert.Equal(["secret-report.txt", "memo.txt"], page2.Items.Select(i => i.Name));
     }
 
     [Fact]
     public async Task Items_ExposeFullPathAndFolderIdForDrillDown()
     {
         var page = await _search.SearchAsync(new SearchRequest(
-            _adminId, true, [C(SearchField.FileName, "summary")], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+            _adminId, true, [C(SearchField.FileName, "summary")], SearchOperator.And, _folderId, null, 1), TestContext.Current.CancellationToken);
 
         var item = Assert.Single(page.Items);
         Assert.Equal(_folderId, item.SearchFolderId);
@@ -297,7 +303,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
         await users.SetPageSizeAsync(_adminId, 3, TestContext.Current.CancellationToken);
 
-        SearchPage Page(int p) => _search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, p)).Result;
+        SearchPage Page(int p) => _search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, p)).Result;
 
         var first = Page(1);
         var last = Page(3);
@@ -335,7 +341,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var hitRequest = new SearchRequest(
             _adminId, true,
             [new SearchCondition { Field = SearchField.ModifiedDate, From = new DateTime(2026, 1, 10), To = new DateTime(2026, 1, 10) }],
-            SearchOperator.And, null, null, 1, TimeZone: jst);
+            SearchOperator.And, _folderId, null, 1, TimeZone: jst);
         var hitResult = await _search.SearchAsync(hitRequest, TestContext.Current.CancellationToken);
         Assert.Contains(hitResult.Items, i => i.Name == "report-2026.xlsx");
 
@@ -343,7 +349,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var missRequest = new SearchRequest(
             _adminId, true,
             [new SearchCondition { Field = SearchField.ModifiedDate, From = new DateTime(2026, 1, 11), To = new DateTime(2026, 1, 11) }],
-            SearchOperator.And, null, null, 1, TimeZone: jst);
+            SearchOperator.And, _folderId, null, 1, TimeZone: jst);
         var missResult = await _search.SearchAsync(missRequest, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(missResult.Items, i => i.Name == "report-2026.xlsx");
     }
@@ -352,20 +358,20 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task All_ThreeCharactersOrMore_UsesUnion_MatchesFilesFts_DirectoriesFts_AndExtension()
     {
         // 1. ファイル名にマッチ（FilesFts 経由）
-        var byName = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "secret"));
+        var byName = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "secret"));
         Assert.Equal(["secret-report.txt"], byName);
 
         // 2. フォルダパスにマッチ（DirectoriesFts 経由で配下のファイルがヒット）
-        var byFolder = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "reports"));
+        var byFolder = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "reports"));
         Assert.Contains("summary.docx", byFolder);
         Assert.Contains("old", byFolder);
 
         // 3. 拡張子にマッチ（Extension 経由）
-        var byExt = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "xlsx"));
+        var byExt = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "xlsx"));
         Assert.Equal(["report-2026.xlsx"], byExt);
 
         // 4. ファイル名・フォルダ名の両方にヒットし重複排除されるケース
-        var byBoth = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "old"));
+        var byBoth = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "old"));
         // "old" はフォルダ名（DirectoriesFts）で a.txt が配下、かつディレクトリ自身（FilesFts）でもヒット
         Assert.Equal(["a.txt", "old"], byBoth);
     }
@@ -374,7 +380,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task All_WithDotPrefix_MatchesExtensionViaUnion()
     {
         // ".txt" は長さ 4 >= 3。ext は "txt" となり、Extension = 'txt' および FilesFts MATCH '".txt"' が UNION される
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, ".txt"));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, ".txt"));
         Assert.Equal(["a.txt", "memo.txt", "secret-report.txt"], names);
     }
 
@@ -382,7 +388,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task All_DotsOnly_DoesNotMatchAllFilesDueToEmptyExtension()
     {
         // "..." は長さ 3 だが TrimStart('.') で ext が空になるため、Extension への無条件一致が抑止される
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "..."));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "..."));
         Assert.Empty(names);
     }
 
@@ -390,7 +396,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task All_LessThanThreeChars_FallsBackToLikeCorrectly()
     {
         // 2文字 "me" は LIKE フォールバックで memo.txt にヒット
-        var names = await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.All, "me"));
+        var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.All, "me"));
         Assert.Equal(["memo.txt"], names);
     }
 
@@ -398,7 +404,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     {
         var sp = _scope.ServiceProvider;
         return new SearchService(
-            sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<FilesDbContext>(), sp.GetRequiredService<IAdminSettingsService>())
+            sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<IFilesDbFactory>(), sp.GetRequiredService<IAdminSettingsService>())
         {
             CountLimit = countLimit,
         };
@@ -412,7 +418,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         await users.SetPageSizeAsync(_adminId, 3, ct);
         var search = CappedService(5);
 
-        Task<SearchPage> Page(int p) => search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, p), ct);
+        Task<SearchPage> Page(int p) => search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, p), ct);
 
         var first = await Page(1);
         var second = await Page(2);
@@ -434,12 +440,12 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
         await users.SetPageSizeAsync(_adminId, 3, ct);
-        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        var filesDb = await _seeder.DatabaseAsync(_folderId);
         var byId = await filesDb.Files.AsNoTracking().OrderBy(f => f.Id).Select(f => f.Name).ToListAsync(ct);
         var search = CappedService(5);
 
         Task<SearchPage> Page(int p) => search.SearchAsync(
-            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, p, SearchSortKey.Name, Descending: true), ct);
+            new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, p, SearchSortKey.Name, Descending: true), ct);
 
         var first = await Page(1);
         var second = await Page(2);
@@ -453,7 +459,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task NotCapped_AppliesRequestedSort()
     {
         var page = await CappedService(7).SearchAsync(
-            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1, SearchSortKey.Name, Descending: true),
+            new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1, SearchSortKey.Name, Descending: true),
             TestContext.Current.CancellationToken);
 
         Assert.False(page.IsUnsorted);
@@ -465,7 +471,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task Count_AtLimit_IsNotCapped()
     {
         var page = await CappedService(7).SearchAsync(
-            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+            new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1), TestContext.Current.CancellationToken);
 
         Assert.False(page.IsTotalCapped);
         Assert.Equal(7, page.TotalCount);
@@ -477,7 +483,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         // 差し替えがなければ管理者の設定（未設定なら既定値）を使う。
         Assert.Null(((SearchService)_search).CountLimit);
         var page = await _search.SearchAsync(
-            new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1), TestContext.Current.CancellationToken);
+            new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1), TestContext.Current.CancellationToken);
 
         Assert.False(page.IsTotalCapped);
         Assert.Equal(7, page.TotalCount);
@@ -488,17 +494,17 @@ public sealed class SearchServiceTests : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
         var settings = _scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
-        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-        var directoryId = await filesDb.Directories.Where(d => d.SearchFolderId == _folderId && d.Path == Root)
+        var filesDb = await _seeder.DatabaseAsync(_folderId);
+        var directoryId = await filesDb.Directories.Where(d => d.Path == Root)
             .Select(d => d.Id).SingleAsync(ct);
         var now = DateTime.UtcNow;
         filesDb.Files.AddRange(Enumerable.Range(0, SearchLimits.CountLimitMin).Select(i => new FileEntry
         {
-            SearchFolderId = _folderId, DirectoryId = directoryId, Name = $"bulk{i:D4}.dat", Extension = "dat", Size = 1,
+            DirectoryId = directoryId, Name = $"bulk{i:D4}.dat", Extension = "dat", Size = 1,
             ModifiedAt = now, CreatedAt = now,
         }));
         await filesDb.SaveChangesAsync(ct);
-        var request = new SearchRequest(_adminId, true, [], SearchOperator.And, null, null, 1);
+        var request = new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1);
 
         // 7 + 1,000 件ヒットする。上限 1,000 なら打ち切り・並べ替えなし。
         Assert.True((await settings.SetSearchCountLimitAsync(SearchLimits.CountLimitMin, ct)).Succeeded);
@@ -547,7 +553,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     {
         var names = await NamesAsync(_adminId, true, SearchOperator.And, _folderId, Root);
 
-        Assert.Equal(6, names.Count);
+        Assert.Equal(7, names.Count);
     }
 
     [Fact]
@@ -556,11 +562,8 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         var sp = _scope.ServiceProvider;
         var capture = new CommandCapture();
-        await using var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
-            .UseSqlite(_host.FilesDbConnectionString)
-            .AddInterceptors(capture)
-            .Options);
-        var search = new SearchService(sp.GetRequiredService<AppDbContext>(), filesDb, sp.GetRequiredService<IAdminSettingsService>());
+        var search = new SearchService(
+            sp.GetRequiredService<AppDbContext>(), _host.CreateFilesFactory(b => b.AddInterceptors(capture)), sp.GetRequiredService<IAdminSettingsService>());
 
         var page = await search.SearchAsync(
             new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, P(Root, "reports"), 1), ct);
@@ -573,24 +576,22 @@ public sealed class SearchServiceTests : IAsyncLifetime
         Assert.Contains(capture.Commands, c => c.Contains("UNION ALL", StringComparison.Ordinal));
     }
 
-    private (SearchService Search, FilesDbContext Db, CommandCapture Capture) CapturingService(int countLimit)
+    /// <summary>フォルダの DB に発行した SQL を記録する検索サービス（フォルダごとの DB は、検索のたびに開いて閉じる）。</summary>
+    private (SearchService Search, CommandCapture Capture) CapturingService(int countLimit)
     {
         var sp = _scope.ServiceProvider;
         var capture = new CommandCapture();
-        var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
-            .UseSqlite(_host.FilesDbConnectionString)
-            .AddInterceptors(capture)
-            .Options);
-        var search = new SearchService(sp.GetRequiredService<AppDbContext>(), filesDb, sp.GetRequiredService<IAdminSettingsService>())
+        var search = new SearchService(
+            sp.GetRequiredService<AppDbContext>(), _host.CreateFilesFactory(b => b.AddInterceptors(capture)), sp.GetRequiredService<IAdminSettingsService>())
         {
             CountLimit = countLimit,
         };
-        return (search, filesDb, capture);
+        return (search, capture);
     }
 
     private async Task<List<string>> NamesInIdOrderAsync(params string[] names)
     {
-        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        var filesDb = await _seeder.DatabaseAsync(_folderId);
         return await filesDb.Files.AsNoTracking().Where(f => names.Contains(f.Name)).OrderBy(f => f.Id).Select(f => f.Name)
             .ToListAsync(TestContext.Current.CancellationToken);
     }
@@ -600,8 +601,9 @@ public sealed class SearchServiceTests : IAsyncLifetime
     {
         var conditions = new[] { C(SearchField.FileName, "rep"), C(SearchField.Extension, "txt") };
 
-        Assert.Equal(["secret-report.txt"], await NamesAsync(_adminId, true, SearchOperator.And, null, null, conditions));
-        Assert.Empty(await NamesAsync(_memberId, false, SearchOperator.And, null, null, conditions));
+        Assert.Equal(["secret-report.txt"], await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, conditions));
+        Assert.Equal(["secret-report.txt"], await NamesAsync(_memberId, false, SearchOperator.And, _folderId, null, conditions));
+        Assert.Empty(await NamesAsync(_memberId, false, SearchOperator.And, _otherFolderId, null, conditions));
         Assert.Equal(["reports"], await NamesAsync(
             _adminId, true, SearchOperator.And, _folderId, Root, C(SearchField.FileName, "rep"), C(SearchField.FileName, "ts")));
     }
@@ -614,14 +616,13 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
         await users.SetPageSizeAsync(_adminId, 1, ct);
-        var (search, filesDb, _) = CapturingService(countLimit: 2);
-        await using var _ = filesDb;
+        var (search, _) = CapturingService(countLimit: 2);
 
         var names = new List<string>();
         for (var p = 1; p <= 2; p++)
         {
             var page = await search.SearchAsync(
-                new SearchRequest(_adminId, true, [C(field, text)], SearchOperator.And, null, null, p, SearchSortKey.Name, Descending: true), ct);
+                new SearchRequest(_adminId, true, [C(field, text)], SearchOperator.And, _folderId, null, p, SearchSortKey.Name, Descending: true), ct);
             Assert.True(page.IsUnsorted);
             names.AddRange(page.Items.Select(i => i.Name));
         }
@@ -634,14 +635,13 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task FtsDriver_GeneratedSql_StartsFromFtsWithoutInListOrCast()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 1);
-        await using var _ = filesDb;
+        var (search, capture) = CapturingService(countLimit: 1);
 
         foreach (var field in new[] { SearchField.FileName, SearchField.All })
         {
             capture.Commands.Clear();
             var page = await search.SearchAsync(
-                new SearchRequest(_adminId, true, [C(field, "report")], SearchOperator.And, null, null, 1), ct);
+                new SearchRequest(_adminId, true, [C(field, "report")], SearchOperator.And, _folderId, null, 1), ct);
             Assert.True(page.IsUnsorted);
 
             var fts = capture.Commands.Where(c => c.Contains("FilesFts", StringComparison.Ordinal)).ToList();
@@ -659,11 +659,10 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task UnionDriver_UsedForOrOfFtsAndExtensionConditions()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 100);
-        await using var _ = filesDb;
+        var (search, capture) = CapturingService(countLimit: 100);
 
         var page = await search.SearchAsync(new SearchRequest(
-            _adminId, true, [C(SearchField.FileName, "rep"), C(SearchField.Extension, "docx, .TXT")], SearchOperator.Or, null, null, 1), ct);
+            _adminId, true, [C(SearchField.FileName, "rep"), C(SearchField.Extension, "docx, .TXT")], SearchOperator.Or, _folderId, null, 1), ct);
 
         Assert.Equal(
             ["a.txt", "memo.txt", "report-2026.xlsx", "reports", "secret-report.txt", "summary.docx"],
@@ -680,8 +679,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task UnionDriver_NotUsedWhenAnyOrConditionCannotStream(SearchField other)
     {
         var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 100);
-        await using var _ = filesDb;
+        var (search, capture) = CapturingService(countLimit: 100);
         var condition = other switch
         {
             SearchField.ModifiedDate => C(other, from: new DateTime(2026, 3, 1), to: new DateTime(2026, 3, 1)),
@@ -690,7 +688,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         };
 
         var page = await search.SearchAsync(new SearchRequest(
-            _adminId, true, [C(SearchField.FileName, "summary"), condition], SearchOperator.Or, null, null, 1), ct);
+            _adminId, true, [C(SearchField.FileName, "summary"), condition], SearchOperator.Or, _folderId, null, 1), ct);
 
         var expected = other == SearchField.FolderName ? new[] { "a.txt", "summary.docx" } : ["memo.txt", "summary.docx"];
         Assert.Equal(expected, page.Items.Select(i => i.Name).Order());
@@ -701,7 +699,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task UnionDriver_ExtensionDotMatchesEntriesWithoutExtension()
     {
         var names = await NamesAsync(
-            _adminId, true, SearchOperator.Or, null, null, C(SearchField.FileName, "memo"), C(SearchField.Extension, "."));
+            _adminId, true, SearchOperator.Or, _folderId, null, C(SearchField.FileName, "memo"), C(SearchField.Extension, "."));
 
         // "." は拡張子のないエントリ（ここではフォルダ）に一致する。AND/OR の式で判定したときと同じ。
         Assert.Equal(["memo.txt", "old", "reports"], names);
@@ -713,8 +711,9 @@ public sealed class SearchServiceTests : IAsyncLifetime
         SearchCondition[] conditions = [C(SearchField.FileName, "report"), C(SearchField.Extension, "txt")];
 
         Assert.Equal(
-            ["a.txt", "memo.txt", "report-2026.xlsx", "reports"],
-            await NamesAsync(_memberId, false, SearchOperator.Or, null, null, conditions));
+            ["a.txt", "memo.txt", "report-2026.xlsx", "reports", "secret-report.txt"],
+            await NamesAsync(_memberId, false, SearchOperator.Or, _folderId, null, conditions));
+        Assert.Empty(await NamesAsync(_memberId, false, SearchOperator.Or, _otherFolderId, null, conditions));
         Assert.Equal(["a.txt"], await NamesAsync(_adminId, true, SearchOperator.Or, _folderId, P(Root, "reports", "old"), conditions));
     }
 
@@ -722,35 +721,33 @@ public sealed class SearchServiceTests : IAsyncLifetime
     public async Task Owner_PartialMatch_LooksUpOwnersBeforeFiles()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 100);
-        await using var _ = filesDb;
+        var (search, capture) = CapturingService(countLimit: 100);
 
         var page = await search.SearchAsync(
-            new SearchRequest(_adminId, true, [C(SearchField.Owner, "LIC")], SearchOperator.And, null, null, 1), ct);
+            new SearchRequest(_adminId, true, [C(SearchField.Owner, "LIC")], SearchOperator.And, _folderId, null, 1), ct);
 
         // オーナーのない（null）エントリは一致しない。名前は Owners 表で絞ってから OwnerId で引く（Files と結合しない）。
         Assert.Equal(["report-2026.xlsx", "summary.docx"], page.Items.Select(i => i.Name).Order());
         var count = capture.Commands.First(c => c.Contains("COUNT(*)", StringComparison.Ordinal));
         Assert.Contains("\"OwnerId\" IN (", count);
         Assert.DoesNotContain("JOIN", count);
-        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, null, null, C(SearchField.Owner, "%")));
+        Assert.Empty(await NamesAsync(_adminId, true, SearchOperator.And, _folderId, null, C(SearchField.Owner, "%")));
     }
 
     [Fact]
     public async Task FolderName_ShortTerm_MatchesThroughDirectoriesWithoutJoin()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 100);
-        await using var _ = filesDb;
+        var (search, capture) = CapturingService(countLimit: 100);
 
         foreach (var field in new[] { SearchField.FolderName, SearchField.All })
         {
             capture.Commands.Clear();
             var page = await search.SearchAsync(
-                new SearchRequest(_adminId, true, [C(field, "ld")], SearchOperator.And, null, null, 1), ct);
+                new SearchRequest(_adminId, true, [C(field, "ld")], SearchOperator.And, _folderId, null, 1), ct);
 
             // フォルダパスに "ld" を含むエントリ（一時フォルダのパスに含まれても成り立つよう、期待値もパスから求める）。
-            var rows = await filesDb.Rows().ToListAsync(ct);
+            var rows = await (await _seeder.DatabaseAsync(_folderId)).Rows().ToListAsync(ct);
             var expected = rows
                 .Where(r => r.FolderPath.Contains("ld", StringComparison.OrdinalIgnoreCase)
                     || (field == SearchField.All && r.Name.Contains("ld", StringComparison.OrdinalIgnoreCase)))
@@ -770,7 +767,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
         await users.SetPageSizeAsync(_adminId, 1, ct);
         var search = CappedService(2);
-        var filesDb = _scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        var filesDb = await _seeder.DatabaseAsync(_folderId);
         var inFolderOrder = await filesDb.Files.AsNoTracking()
             .Where(f => f.Directory!.Path.Contains("reports"))
             .OrderBy(f => f.DirectoryId).ThenBy(f => f.Name)
@@ -781,7 +778,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
         for (var p = 1; p <= 2; p++)
         {
             var page = await search.SearchAsync(
-                new SearchRequest(_adminId, true, [C(SearchField.FolderName, "reports")], SearchOperator.And, null, null, p), ct);
+                new SearchRequest(_adminId, true, [C(SearchField.FolderName, "reports")], SearchOperator.And, _folderId, null, p), ct);
             Assert.True(page.IsUnsorted);
             names.AddRange(page.Items.Select(i => i.Name));
         }
@@ -792,37 +789,13 @@ public sealed class SearchServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task FolderFilter_UsesSearchFolderIndexOnlyWhenNothingElseNarrows()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 100);
-        await using var _ = filesDb;
-
-        await search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1), ct);
-        var browse = capture.Commands.ToList();
-        capture.Commands.Clear();
-        var narrowed = await search.SearchAsync(
-            new SearchRequest(_adminId, true, [C(SearchField.Extension, "txt")], SearchOperator.And, _folderId, null, 1), ct);
-
-        // 条件がなければ SearchFolderId の索引で引き、条件があれば「+ 0」でこの索引を使わせない（結果は同じ条件で絞る）。
-        Assert.All(browse, sql => Assert.DoesNotContain("\"SearchFolderId\" + 0", sql));
-        Assert.All(capture.Commands, sql =>
-        {
-            Assert.Contains("\"SearchFolderId\" + 0 IN (", sql);
-            Assert.Contains("\"SearchFolderId\" + 0 = ", sql);
-        });
-        Assert.Equal(["a.txt", "memo.txt"], narrowed.Items.Select(i => i.Name).Order());
-    }
-
-    [Fact]
     public async Task NotCapped_SortedPage_JoinsOnlyMatchingIds()
     {
         var ct = TestContext.Current.CancellationToken;
-        var (search, filesDb, capture) = CapturingService(countLimit: 100);
-        await using var _ = filesDb;
+        var (search, capture) = CapturingService(countLimit: 100);
 
         var page = await search.SearchAsync(new SearchRequest(
-            _adminId, true, [C(SearchField.Extension, "txt")], SearchOperator.And, null, null, 1, SearchSortKey.Size, Descending: true), ct);
+            _adminId, true, [C(SearchField.Extension, "txt")], SearchOperator.And, _folderId, null, 1, SearchSortKey.Size, Descending: true), ct);
 
         Assert.False(page.IsUnsorted);
         Assert.Equal(["secret-report.txt", "memo.txt", "a.txt"], page.Items.Select(i => i.Name));
@@ -835,7 +808,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
         var request = new SearchRequest(
-            _adminId, true, [C(SearchField.FileName, "rep")], SearchOperator.And, null, null, 1, SearchSortKey.Name, Descending: true);
+            _adminId, true, [C(SearchField.FileName, "rep")], SearchOperator.And, _folderId, null, 1, SearchSortKey.Name, Descending: true);
 
         var page = await _search.SearchAsync(request, ct);
         var exported = new List<string>();

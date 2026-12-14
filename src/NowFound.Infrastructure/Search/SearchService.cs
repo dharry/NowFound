@@ -11,7 +11,7 @@ using NowFound.Infrastructure.Data;
 
 namespace NowFound.Infrastructure.Search;
 
-public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSettingsService settings) : ISearchService
+public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSettingsService settings) : ISearchService
 {
     /// <summary>FTS5 trigram は 3 文字以上でのみ使える。</summary>
     private const int MinFtsLength = 3;
@@ -44,8 +44,15 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             return [];
         }
 
-        // フォルダの Id を (SearchFolderId, Path) のインデックスで求め、その直下を (DirectoryId, Name) のインデックスで引く。
-        var parentIds = filesDb.Directories.Where(d => d.SearchFolderId == folderId && d.Path == parent).Select(d => d.Id);
+        // まだ収集されていない（DB がない）フォルダは、サブフォルダなし。
+        using var filesDb = files.OpenForRead(folderId);
+        if (filesDb is null)
+        {
+            return [];
+        }
+
+        // フォルダの Id を Path のインデックスで求め、その直下を (DirectoryId, Name) のインデックスで引く。
+        var parentIds = filesDb.Directories.Where(d => d.Path == parent).Select(d => d.Id);
         var names = await filesDb.Files.AsNoTracking()
             .Where(f => parentIds.Contains(f.DirectoryId) && f.IsDirectory)
             .OrderBy(f => f.Name)
@@ -62,77 +69,87 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// </summary>
     private sealed record PreparedQuery(IQueryable<FileEntry> Query, IQueryable<FileEntry> InStorageOrder);
 
-    /// <summary>
-    /// 権限・フォルダ絞り込み・検索条件を適用した問い合わせ（並べ替え・ページ送りの前）。
-    /// 絞り込み先が見えない・配下でない場合は Query が null（結果は空）。検索とエクスポートで共有する。
-    /// </summary>
-    private async Task<(PreparedQuery? Query, Dictionary<int, AllowedFolder> Folders)> BuildQueryAsync(
-        SearchRequest request, CancellationToken ct)
+    /// <summary>検索対象フォルダの DB を開いた状態の問い合わせ。問い合わせを実行し終えるまで DB を開いておき、最後に閉じる。</summary>
+    private sealed class OpenedQuery(PreparedQuery prepared, AllowedFolder folder, FilesDbContext db) : IAsyncDisposable
     {
-        var allowed = await AccessibleFolders(request.UserId, request.IsAdmin)
-            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName)).ToListAsync(ct);
-        var folders = allowed.ToDictionary(a => a.Id);
-        var allowedIds = allowed.Select(a => a.Id).ToList();
+        public PreparedQuery Prepared => prepared;
 
-        // 検索対象フォルダの絞り込み（権限・フォルダ指定）は 1 フォルダが数百万件に及び、索引で引いても絞り込めない。
-        // ほかに条件があるときに SearchFolderId の索引を使うと、日時・サイズなどのより絞り込める索引が使われず、
-        // 数千万件では数秒かかる。そのため「+ 0」で式にして、この列の索引を使わせない（条件の判定は同じ）。
-        // 条件がないとき（フォルダの閲覧）は、この索引で引くのがいちばん速いため、そのまま使う。
-        var narrowedElsewhere = request.Conditions.Any(c => !c.IsEmpty) || !string.IsNullOrEmpty(request.FolderPath);
-        IQueryable<FileEntry> query = narrowedElsewhere
-            ? filesDb.Files.AsNoTracking().Where(f => allowedIds.Contains(f.SearchFolderId + 0))
-            : filesDb.Files.AsNoTracking().Where(f => allowedIds.Contains(f.SearchFolderId));
+        public AllowedFolder Folder => folder;
 
-        if (request.FolderId is { } folderId)
+        public FilesDbContext Db => db;
+
+        public ValueTask DisposeAsync() => db.DisposeAsync();
+    }
+
+    /// <summary>
+    /// 権限・フォルダ絞り込み・検索条件を適用した問い合わせ（並べ替え・ページ送りの前）。検索とエクスポートで共有する。
+    /// 検索は必ず 1 つの検索対象フォルダの DB だけを引く。
+    /// 閲覧できない・フォルダの配下でない場合は Opened が null（結果は空）。DB がまだない（収集前）場合は NotIndexed が true。
+    /// </summary>
+    private async Task<(OpenedQuery? Opened, bool NotIndexed)> BuildQueryAsync(SearchRequest request, CancellationToken ct)
+    {
+        var folder = await AccessibleFolders(request.UserId, request.IsAdmin)
+            .Where(f => f.Id == request.FolderId)
+            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName))
+            .SingleOrDefaultAsync(ct);
+        if (folder is null || (!string.IsNullOrEmpty(request.FolderPath) && !IsUnderRoot(folder.Path, request.FolderPath)))
         {
-            var root = allowed.FirstOrDefault(a => a.Id == folderId)?.Path;
-            if (root is null)
+            return (null, false);
+        }
+
+        var filesDb = files.OpenForRead(folder.Id);
+        if (filesDb is null)
+        {
+            return (null, true);
+        }
+
+        try
+        {
+            return (new OpenedQuery(BuildPrepared(filesDb, request), folder, filesDb), false);
+        }
+        catch
+        {
+            await filesDb.DisposeAsync();
+            throw;
+        }
+    }
+
+    private PreparedQuery BuildPrepared(FilesDbContext filesDb, SearchRequest request)
+    {
+        IQueryable<FileEntry> query = filesDb.Files.AsNoTracking();
+
+        if (!string.IsNullOrEmpty(request.FolderPath))
+        {
+            // 指定フォルダ自身（親フォルダの中のエントリ）と、その配下すべて。
+            // StartsWith は SQLite の LIKE（大文字小文字を区別しない）になりインデックスが使えないため、範囲比較にする。
+            // パスは収集時の表記のまま一致させる。
+            var exact = request.FolderPath;
+            var trimmed = exact.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var (lower, upper) = SubtreeRange(trimmed);
+            var parent = Path.GetDirectoryName(trimmed);
+            var leaf = Path.GetFileName(trimmed);
+
+            // 対象フォルダ: 自身（指定どおりの表記と末尾の区切り文字を除いた表記）と配下（lower 以上 upper 未満）。
+            // まず [trimmed, upper) の 1 つの範囲で Path のインデックスを引き、
+            // 範囲に紛れる「名前の前方だけ同じ兄弟」（"reports-old" など）を残りの条件で除く。
+            var subtreeIds = filesDb.Directories
+                .Where(d => string.Compare(d.Path, trimmed) >= 0 && string.Compare(d.Path, upper) < 0
+                    && (d.Path == exact || d.Path == trimmed || string.Compare(d.Path, lower) >= 0))
+                .Select(d => d.Id);
+            if (parent is null)
             {
-                return (null, folders);
+                query = query.Where(f => subtreeIds.Contains(f.DirectoryId));
             }
-
-            query = narrowedElsewhere
-                ? query.Where(f => f.SearchFolderId + 0 == folderId)
-                : query.Where(f => f.SearchFolderId == folderId);
-            if (!string.IsNullOrEmpty(request.FolderPath))
+            else
             {
-                if (!IsUnderRoot(root, request.FolderPath))
-                {
-                    return (null, folders);
-                }
-
-                // 指定フォルダ自身（親フォルダの中のエントリ）と、その配下すべて。
-                // StartsWith は SQLite の LIKE（大文字小文字を区別しない）になりインデックスが使えないため、範囲比較にする。
-                // パスは収集時の表記のまま一致させる。
-                var exact = request.FolderPath;
-                var trimmed = exact.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                var (lower, upper) = SubtreeRange(trimmed);
-                var parent = Path.GetDirectoryName(trimmed);
-                var leaf = Path.GetFileName(trimmed);
-
-                // 対象フォルダ: 自身（指定どおりの表記と末尾の区切り文字を除いた表記）と配下（lower 以上 upper 未満）。
-                // まず [trimmed, upper) の 1 つの範囲で (SearchFolderId, Path) のインデックスを引き、
-                // 範囲に紛れる「名前の前方だけ同じ兄弟」（"reports-old" など）を残りの条件で除く。
-                var subtreeIds = filesDb.Directories
-                    .Where(d => d.SearchFolderId == folderId
-                        && string.Compare(d.Path, trimmed) >= 0 && string.Compare(d.Path, upper) < 0
-                        && (d.Path == exact || d.Path == trimmed || string.Compare(d.Path, lower) >= 0))
+                // 候補のフォルダ（対象フォルダ ＋ 親フォルダ）を 1 つの IN にまとめ、(DirectoryId, Name) のインデックスで引く。
+                // 親フォルダの中では、指定フォルダ自身のエントリ（名前 = leaf）だけを残す。
+                var parentIds = filesDb.Directories
+                    .Where(d => d.Path == parent)
                     .Select(d => d.Id);
-                if (parent is null)
-                {
-                    query = query.Where(f => subtreeIds.Contains(f.DirectoryId));
-                }
-                else
-                {
-                    // 候補のフォルダ（対象フォルダ ＋ 親フォルダ）を 1 つの IN にまとめ、(DirectoryId, Name) のインデックスで引く。
-                    // 親フォルダの中では、指定フォルダ自身のエントリ（名前 = leaf）だけを残す。
-                    var parentIds = filesDb.Directories
-                        .Where(d => d.SearchFolderId == folderId && d.Path == parent)
-                        .Select(d => d.Id);
-                    var candidateIds = subtreeIds.Concat(parentIds);
-                    query = query.Where(f => candidateIds.Contains(f.DirectoryId)
-                        && (subtreeIds.Contains(f.DirectoryId) || f.Name == leaf));
-                }
+                var candidateIds = subtreeIds.Concat(parentIds);
+                query = query.Where(f => candidateIds.Contains(f.DirectoryId)
+                    && (subtreeIds.Contains(f.DirectoryId) || f.Name == leaf));
             }
         }
 
@@ -140,7 +157,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         // IN (SELECT rowid FROM FilesFts ...) は一致をすべて集めてから Files を引くため、一致が数十万件あると
         // 件数の上限（CountLimit）や 1 ページ分に達しても止まれない。起点から順に引けば、上限に達したところで止まる。
         var (drivers, others) = SelectDrivers(request.Conditions, request.Operator);
-        var predicate = BuildPredicate(others, request.Operator, request.TimeZone);
+        var predicate = BuildPredicate(filesDb, others, request.Operator, request.TimeZone);
         if (predicate is not null)
         {
             query = query.Where(predicate);
@@ -153,15 +170,15 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             var inStorageOrder = OrdersByFolder(request.Conditions, request.Operator)
                 ? query.OrderBy(f => f.DirectoryId).ThenBy(f => f.Name)
                 : query.OrderBy(f => f.Id);
-            return (new PreparedQuery(query, inStorageOrder), folders);
+            return new PreparedQuery(query, inStorageOrder);
         }
 
-        var driverIds = DriverIds(drivers);
+        var driverIds = DriverIds(filesDb, drivers);
         var driven = from m in driverIds join f in query on m.Value equals f.Id select f;
 
         // 格納順は起点の Id（結合の外側の列そのもの）で並べる。f.Id や式で並べると、SQLite は起点の順序を使えず全件を並べ替える。
         var drivenInStorageOrder = from m in driverIds join f in query on m.Value equals f.Id orderby m.Value select f;
-        return (new PreparedQuery(driven, drivenInStorageOrder), folders);
+        return new PreparedQuery(driven, drivenInStorageOrder);
     }
 
     /// <summary>
@@ -218,7 +235,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// SQLite のマージ（一時表なしの重複除去）で流す。
     /// LIMIT を付けているのは、サブクエリの ORDER BY を SQLite に省かせないため（省かれると全件を一時表に集めてしまう）。
     /// </summary>
-    private IQueryable<DriverRow> DriverIds(IReadOnlyList<SearchCondition> conditions)
+    private static IQueryable<DriverRow> DriverIds(FilesDbContext filesDb, IReadOnlyList<SearchCondition> conditions)
     {
         var args = new List<object?>();
         string Arg(object value)
@@ -274,20 +291,19 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             .Distinct()];
 
     private sealed record ResultRow(
-        int SearchFolderId, string FolderPath, string Name, bool IsDirectory, long? Size, string Extension,
+        string FolderPath, string Name, bool IsDirectory, long? Size, string Extension,
         string? OwnerName, DateTime ModifiedAt, DateTime CreatedAt);
 
     private static IQueryable<ResultRow> ToRows(IQueryable<FileEntry> query) =>
         query.Select(f => new ResultRow(
-            f.SearchFolderId, f.Directory!.Path, f.Name, f.IsDirectory, f.Size, f.Extension,
+            f.Directory!.Path, f.Name, f.IsDirectory, f.Size, f.Extension,
             f.Owner == null ? null : f.Owner.Name, f.ModifiedAt, f.CreatedAt));
 
-    private static SearchResultItem ToItem(ResultRow i, Dictionary<int, AllowedFolder> folders)
+    private static SearchResultItem ToItem(ResultRow i, AllowedFolder share)
     {
         var fullPath = FilePaths.Combine(i.FolderPath, i.Name);
-        var share = folders[i.SearchFolderId];
         return new SearchResultItem(
-            i.SearchFolderId, fullPath, i.Name, i.FolderPath, i.IsDirectory,
+            share.Id, fullPath, i.Name, i.FolderPath, i.IsDirectory,
             i.Size, i.Extension, i.OwnerName, i.ModifiedAt, i.CreatedAt,
             SharePaths.ToDisplayPath(fullPath, share.Path, share.IsShared, share.ShareName, Environment.MachineName),
             SharePaths.ToDisplayPath(i.FolderPath, share.Path, share.IsShared, share.ShareName, Environment.MachineName));
@@ -305,12 +321,14 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
         var pageSize = await ResolvePageSizeAsync(request.UserId, ct);
         var page = Math.Max(1, request.Page);
 
-        var (prepared, folders) = await BuildQueryAsync(request, ct);
-        if (prepared is null)
+        var (opened, notIndexed) = await BuildQueryAsync(request, ct);
+        if (opened is null)
         {
-            return new SearchPage([], page, pageSize, 0);
+            return new SearchPage([], page, pageSize, 0, NotIndexed: notIndexed);
         }
 
+        await using var _ = opened;
+        var prepared = opened.Prepared;
         var query = prepared.Query;
 
         // 全件は数えず、上限 + 1 件まで数えて「上限を超えたか」だけを判定する（数百万件ヒットでも上限件数で打ち切る）。
@@ -327,29 +345,35 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
 
         // あいまいな検索（上限超え）は、全ヒットをフォルダと結合して並べ替えると重いため、
         // 指定の並べ替えをせず主キー（rowid）順に先頭から返す。主キー順は走査順なので、フォルダごとにまとまって並ぶ。
-        var ordered = capped ? prepared.InStorageOrder : Order(MatchingById(query), request.SortKey, request.Descending);
+        var ordered = capped ? prepared.InStorageOrder : Order(MatchingById(opened.Db, query), request.SortKey, request.Descending);
         var rows = await ToRows(ordered
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize))
             .ToListAsync(ct);
 
-        return new SearchPage([.. rows.Select(r => ToItem(r, folders))], page, pageSize, total, capped, IsUnsorted: capped);
+        return new SearchPage([.. rows.Select(r => ToItem(r, opened.Folder))], page, pageSize, total, capped, IsUnsorted: capped);
     }
 
     public async IAsyncEnumerable<SearchResultItem> ExportAsync(
         SearchRequest request, int maxRows, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var (prepared, folders) = await BuildQueryAsync(request, ct);
-        if (prepared is null || maxRows <= 0)
+        var (opened, _) = await BuildQueryAsync(request, ct);
+        if (opened is null)
+        {
+            yield break;
+        }
+
+        await using var disposeOpened = opened;
+        if (maxRows <= 0)
         {
             yield break;
         }
 
         // 件数集計も全件ロードもせず、リーダーから 1 行ずつ流す。
-        var rows = ToRows(Order(prepared.Query, request.SortKey, request.Descending).Take(maxRows)).AsAsyncEnumerable();
+        var rows = ToRows(Order(opened.Prepared.Query, request.SortKey, request.Descending).Take(maxRows)).AsAsyncEnumerable();
         await foreach (var row in rows.WithCancellation(ct))
         {
-            yield return ToItem(row, folders);
+            yield return ToItem(row, opened.Folder);
         }
     }
 
@@ -359,7 +383,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// 各フォルダの中身を調べる」計画を選ぶことがあり、一致が少なくても全件を読む（数千万件で数秒）。
     /// 先に一致する Id を集めさせると、条件の索引で引いてから、その分だけを結合して並べ替える。
     /// </summary>
-    private IQueryable<FileEntry> MatchingById(IQueryable<FileEntry> query)
+    private static IQueryable<FileEntry> MatchingById(FilesDbContext filesDb, IQueryable<FileEntry> query)
     {
         var ids = query.Select(f => f.Id);
         return filesDb.Files.AsNoTracking().Where(f => ids.Contains(f.Id));
@@ -423,19 +447,19 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     }
 
     private Expression<Func<FileEntry, bool>>? BuildPredicate(
-        IReadOnlyList<SearchCondition> conditions, SearchOperator op, TimeZoneInfo? timeZone)
+        FilesDbContext filesDb, IReadOnlyList<SearchCondition> conditions, SearchOperator op, TimeZoneInfo? timeZone)
     {
         Expression<Func<FileEntry, bool>>? combined = null;
         foreach (var condition in conditions.Where(c => !c.IsEmpty))
         {
-            var next = BuildCondition(condition, timeZone);
+            var next = BuildCondition(filesDb, condition, timeZone);
             combined = combined is null ? next : Combine(combined, next, op);
         }
 
         return combined;
     }
 
-    private Expression<Func<FileEntry, bool>> BuildCondition(SearchCondition c, TimeZoneInfo? timeZone)
+    private Expression<Func<FileEntry, bool>> BuildCondition(FilesDbContext filesDb, SearchCondition c, TimeZoneInfo? timeZone)
     {
         switch (c.Field)
         {
@@ -469,14 +493,14 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             }
 
             case SearchField.FileName:
-                return NameCondition(c.Text!.Trim());
+                return NameCondition(filesDb, c.Text!.Trim());
 
             case SearchField.FolderName:
-                return FolderCondition(c.Text!.Trim());
+                return FolderCondition(filesDb, c.Text!.Trim());
 
             case SearchField.All:
             default:
-                return AllCondition(c.Text!.Trim());
+                return AllCondition(filesDb, c.Text!.Trim());
         }
     }
 
@@ -486,7 +510,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// Files テーブルのフルスキャンを回避して Id のインデックス走査で取得する。
     /// 3文字未満は FTS5 が使えないため LIKE によるフォールバックを行う。
     /// </summary>
-    private Expression<Func<FileEntry, bool>> AllCondition(string text)
+    private Expression<Func<FileEntry, bool>> AllCondition(FilesDbContext filesDb, string text)
     {
         var ext = text.TrimStart('.').ToLowerInvariant();
 
@@ -517,8 +541,8 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
             return f => matchingIds.Contains(f.Id);
         }
 
-        var inName = NameCondition(text);
-        var inFolder = FolderCondition(text);
+        var inName = NameCondition(filesDb, text);
+        var inFolder = FolderCondition(filesDb, text);
         if (!string.IsNullOrEmpty(ext))
         {
             Expression<Func<FileEntry, bool>> extMatch = f => f.Extension == ext;
@@ -543,7 +567,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     };
 
     /// <summary>ファイル名の部分一致。3 文字以上は FTS5（trigram）、それ未満は LIKE。</summary>
-    private Expression<Func<FileEntry, bool>> NameCondition(string text)
+    private Expression<Func<FileEntry, bool>> NameCondition(FilesDbContext filesDb, string text)
     {
         if (text.Length >= MinFtsLength)
         {
@@ -559,7 +583,7 @@ public class SearchService(AppDbContext mainDb, FilesDbContext filesDb, IAdminSe
     /// フォルダパスの部分一致。パスは Directories 表に 1 回だけ保存しているため、フォルダ側の FTS で
     /// 一致したフォルダを求め、そこに含まれるエントリを対象にする。
     /// </summary>
-    private Expression<Func<FileEntry, bool>> FolderCondition(string text)
+    private Expression<Func<FileEntry, bool>> FolderCondition(FilesDbContext filesDb, string text)
     {
         if (text.Length >= MinFtsLength)
         {

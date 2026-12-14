@@ -21,8 +21,8 @@ public sealed partial class SizeSearchFlowTests : IDisposable
         await admin.PostFormAsync("/Folders/Save", "/Folders/Create", [new("Name", "Temp"), new("Path", root)]);
 
         await using var scope = _factory.Services.CreateAsyncScope();
-        var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-        var directory = new DirectoryEntry { SearchFolderId = 1, Path = root };
+        await using var files = await _factory.OpenFolderDbAsync(1);
+        var directory = new DirectoryEntry { Path = root };
         files.Directories.Add(directory);
         await files.SaveChangesAsync();
 
@@ -33,7 +33,7 @@ public sealed partial class SizeSearchFlowTests : IDisposable
         ];
         files.Files.AddRange(entries.Select(e => new FileEntry
         {
-            SearchFolderId = 1, DirectoryId = directory.Id, Name = e.Name, Extension = e.IsDirectory ? "" : "dat",
+            DirectoryId = directory.Id, Name = e.Name, Extension = e.IsDirectory ? "" : "dat",
             IsDirectory = e.IsDirectory, Size = e.Size, ModifiedAt = now, CreatedAt = now,
         }));
         await files.SaveChangesAsync();
@@ -41,7 +41,7 @@ public sealed partial class SizeSearchFlowTests : IDisposable
     }
 
     private static string Query(string comparison, string value, string unit) =>
-        $"/?Conditions[0].Field=Size&Conditions[0].SizeComparison={comparison}&Conditions[0].SizeValue={value}&Conditions[0].SizeUnit={unit}";
+        $"/?FolderId=1&Conditions[0].Field=Size&Conditions[0].SizeComparison={comparison}&Conditions[0].SizeValue={value}&Conditions[0].SizeUnit={unit}";
 
     /// <summary>結果表（名前欄）に出ているファイル名だけを取り出す。</summary>
     private static string[] ResultNames(string html) =>
@@ -175,9 +175,8 @@ public sealed partial class SizeSearchFlowTests : IDisposable
         var html = await admin.GetStringAsync(Query("GreaterThan", value, "KB"), TestContext.Current.CancellationToken);
 
         Assert.Contains("サイズは 0 以上の数値で指定してください", html);
-        // 無視した結果、検索条件が残らないので検索は実行されず、フォルダ一覧の初期表示になる。
-        Assert.Empty(ResultNames(html));
-        Assert.Contains("folder-overview", html);
+        // 無視した結果、検索条件が残らないので、サイズでは絞り込まず、フォルダの中身をそのまま表示する。
+        Assert.Equal(["big.dat", "huge.dat", "small.dat", "some-folder"], ResultNames(html));
     }
 
     [Fact]
@@ -247,7 +246,7 @@ public sealed partial class SizeSearchFlowTests : IDisposable
 
         var created = await admin.PostFormAsync("/SavedSearches/Create", Query("GreaterThan", "1", "KB"),
         [
-            new("Name", "大きいファイル"), new("IsPublic", "false"), new("Operator", "And"), new("Sort", "Path"), new("Desc", "false"),
+            new("FolderId", "1"), new("Name", "大きいファイル"), new("IsPublic", "false"), new("Operator", "And"), new("Sort", "Path"), new("Desc", "false"),
             new("Conditions[0].Field", "Size"), new("Conditions[0].Text", ""), new("Conditions[0].From", ""), new("Conditions[0].To", ""),
             new("Conditions[0].SizeComparison", "GreaterThan"), new("Conditions[0].SizeValue", "1"), new("Conditions[0].SizeUnit", "KB"),
         ]);

@@ -127,13 +127,13 @@ public sealed class IncrementalSearchFlowTests : IDisposable
     {
         var admin = await AdminAsync();
 
-        using var incremental = new HttpRequestMessage(HttpMethod.Get, "/?Conditions[0].Field=FileName&Conditions[0].Text=abc");
+        using var incremental = new HttpRequestMessage(HttpMethod.Get, "/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc");
         incremental.Headers.Add(Web.Controllers.HomeController.IncrementalHeader, "1");
         var incrementalResponse = await admin.SendAsync(incremental, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, incrementalResponse.StatusCode);
         Assert.Equal(0, await SearchLogCountAsync());
 
-        var normal = await admin.GetAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
+        var normal = await admin.GetAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, normal.StatusCode);
         Assert.Equal(1, await SearchLogCountAsync());
     }
@@ -143,7 +143,7 @@ public sealed class IncrementalSearchFlowTests : IDisposable
     {
         var admin = await AdminAsync();
 
-        using var incremental = new HttpRequestMessage(HttpMethod.Get, "/?Conditions[0].Field=FileName&Conditions[0].Text=abc");
+        using var incremental = new HttpRequestMessage(HttpMethod.Get, "/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc");
         incremental.Headers.Add(Web.Controllers.HomeController.IncrementalHeader, "1");
         var incrementalResponse = await admin.SendAsync(incremental, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, incrementalResponse.StatusCode);
@@ -162,7 +162,7 @@ public sealed class IncrementalSearchFlowTests : IDisposable
         Assert.Contains("id=\"save-open\"", partialHtml);
 
         // 通常検索ではフル HTML ページが返されること
-        var normal = await admin.GetAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
+        var normal = await admin.GetAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, normal.StatusCode);
         var fullHtml = await BodyAsync(normal);
         Assert.Contains("<!DOCTYPE html>", fullHtml);
@@ -175,7 +175,7 @@ public sealed class IncrementalSearchFlowTests : IDisposable
     public async Task SearchResults_ShowElapsedTime_InFullPageAndIncrementalFragment()
     {
         var admin = await AdminAsync();
-        const string url = "/?Conditions[0].Field=FileName&Conditions[0].Text=abc";
+        const string url = "/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc";
 
         var full = await BodyAsync(await admin.GetAsync(url, TestContext.Current.CancellationToken));
         Assert.Contains("class=\"search-elapsed\"", full);
@@ -193,7 +193,7 @@ public sealed class IncrementalSearchFlowTests : IDisposable
 
         // 201文字のキーワード（上限200文字超過）
         var longText = new string('a', 201);
-        using var incremental = new HttpRequestMessage(HttpMethod.Get, $"/?Conditions[0].Field=FileName&Conditions[0].Text={longText}");
+        using var incremental = new HttpRequestMessage(HttpMethod.Get, $"/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text={longText}");
         incremental.Headers.Add(Web.Controllers.HomeController.IncrementalHeader, "1");
         var incrementalResponse = await admin.SendAsync(incremental, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, incrementalResponse.StatusCode);
@@ -214,6 +214,7 @@ public sealed class IncrementalSearchFlowTests : IDisposable
         // 保存済み検索を作成
         var createResponse = await admin.PostFormAsync("/SavedSearches/Create", "/",
         [
+            new("FolderId", "1"),
             new("Name", "テストブックマーク"),
             new("Description", "テスト用説明"),
             new("IsPublic", "false"),
@@ -231,7 +232,7 @@ public sealed class IncrementalSearchFlowTests : IDisposable
         var savedId = match.Groups[1].Value;
 
         // 保存済み検索IDを指定したインクリメンタルサーチ
-        using var incremental = new HttpRequestMessage(HttpMethod.Get, $"/?Saved={savedId}&Conditions[0].Field=FileName&Conditions[0].Text=test2");
+        using var incremental = new HttpRequestMessage(HttpMethod.Get, $"/?FolderId=1&Saved={savedId}&Conditions[0].Field=FileName&Conditions[0].Text=test2");
         incremental.Headers.Add(Web.Controllers.HomeController.IncrementalHeader, "1");
         var response = await admin.SendAsync(incremental, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

@@ -12,22 +12,21 @@ using NowFound.Infrastructure.Search;
 namespace NowFound.UnitTests;
 
 /// <summary>
-/// 数千万件の files.db で、検索が全件を読まずに索引で引くこと（実行計画）を確かめる。
-/// SQLite の計画は件数ではなく統計情報（sqlite_stat1）で決まるため、2,000 万件の files.db を
+/// 数千万件の検索対象フォルダの DB で、検索が全件を読まずに索引で引くこと（実行計画）を確かめる。
+/// SQLite の計画は件数ではなく統計情報（sqlite_stat1）で決まるため、2,000 万件の DB を
 /// Indexer と同じ ANALYZE（analysis_limit 付き）で集計した統計を差し込み、少ない行のまま大規模と同じ計画を再現する。
 /// </summary>
 public sealed class SearchQueryPlanTests : IAsyncLifetime
 {
-    /// <summary>2,000 万件・54 万フォルダ・300 オーナーの files.db の統計（PRAGMA analysis_limit=1000; ANALYZE の結果）。</summary>
+    /// <summary>2,000 万件・54 万フォルダ・300 オーナーの DB の統計（PRAGMA analysis_limit=1000; ANALYZE の結果）。</summary>
     private static readonly (string Table, string Index, string Stat)[] LargeStats =
     [
-        ("Directories", "IX_Directories_SearchFolderId_Path", "544015 1001 1"),
+        ("Directories", "IX_Directories_Path", "544015 1"),
         ("Files", "IX_Files_CreatedAt", "20005767 1"),
         ("Files", "IX_Files_DirectoryId_Name", "20005767 24 1"),
         ("Files", "IX_Files_Extension", "20005767 1001"),
         ("Files", "IX_Files_ModifiedAt", "20005767 1"),
         ("Files", "IX_Files_OwnerId", "20005767 1001"),
-        ("Files", "IX_Files_SearchFolderId", "20005767 1001"),
         ("Files", "IX_Files_Size", "20005767 154"),
         ("Owners", "IX_Owners_Name", "300 1"),
     ];
@@ -61,7 +60,7 @@ public sealed class SearchQueryPlanTests : IAsyncLifetime
         var otherId = folders.Single(f => f.Name == "Other").Id;
         await settings.SaveGroupAsync(new GroupEdit { Name = "G", UserIds = [_memberId], FolderIds = [_folderId, otherId] });
 
-        var seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
+        await using var seeder = _host.CreateSeeder();
         await seeder.AddAsync(_folderId, Root, "report.xlsx", "xlsx", 100, new DateTime(2026, 1, 10, 0, 0, 0, DateTimeKind.Utc), "CORP\\alice");
         await seeder.AddAsync(_folderId, Path.Combine(Root, "sub"), "big.iso", "iso", 6L << 30, new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc), "CORP\\bob");
         await seeder.AddAsync(otherId, OtherRoot, "memo.txt", "txt", 5, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc));
@@ -77,7 +76,8 @@ public sealed class SearchQueryPlanTests : IAsyncLifetime
 
     private async Task InjectLargeStatisticsAsync()
     {
-        await using (var connection = new SqliteConnection(_host.FilesDbConnectionString))
+        var dbPath = _host.FilesFactory.PathFor(_folderId);
+        await using (var connection = new SqliteConnection($"Data Source={dbPath}"))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -94,24 +94,21 @@ public sealed class SearchQueryPlanTests : IAsyncLifetime
             }
         }
 
-        // 統計は接続を開くときに読み込まれるため、プールに残った接続を捨てる。
-        SqliteConnection.ClearAllPools();
+        // 統計は接続を開くときに読み込まれるため、このフォルダの DB のプールに残った接続を捨てる。
+        SqliteTestCleanup.ReleaseFolderDatabasePools(dbPath);
     }
 
     private static SearchCondition C(SearchField field, string? text = null) => new() { Field = field, Text = text };
 
-    /// <summary>検索を実行し、files.db に発行した各 SQL の実行計画（EXPLAIN QUERY PLAN の detail）を返す。</summary>
+    /// <summary>検索を実行し、フォルダの DB に発行した各 SQL の実行計画（EXPLAIN QUERY PLAN の detail）を返す。</summary>
     private async Task<(SearchPage Page, List<List<string>> Plans)> SearchWithPlansAsync(
-        bool admin, SearchOperator op, int? folderId, params SearchCondition[] conditions)
+        bool admin, SearchOperator op, int folderId, params SearchCondition[] conditions)
     {
         var ct = TestContext.Current.CancellationToken;
         var sp = _scope.ServiceProvider;
         var recorder = new PlanRecorder();
-        await using var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
-            .UseSqlite(_host.FilesDbConnectionString)
-            .AddInterceptors(recorder)
-            .Options);
-        var search = new SearchService(sp.GetRequiredService<AppDbContext>(), filesDb, sp.GetRequiredService<IAdminSettingsService>());
+        var search = new SearchService(
+            sp.GetRequiredService<AppDbContext>(), _host.CreateFilesFactory(b => b.AddInterceptors(recorder)), sp.GetRequiredService<IAdminSettingsService>());
 
         var page = await search.SearchAsync(
             new SearchRequest(admin ? _adminId : _memberId, admin, conditions, op, folderId, null, 1), ct);
@@ -158,35 +155,56 @@ public sealed class SearchQueryPlanTests : IAsyncLifetime
     public async Task SelectiveCondition_UsesItsIndex_AndNeverScansFilesOrDirectories(
         string label, SearchCondition condition, string expectedIndex)
     {
-        foreach (var (admin, folderId) in new (bool, int?)[] { (true, null), (false, null), (true, _folderId) })
+        foreach (var admin in new[] { true, false })
         {
-            var (page, plans) = await SearchWithPlansAsync(admin, SearchOperator.And, folderId, condition);
+            var (page, plans) = await SearchWithPlansAsync(admin, SearchOperator.And, _folderId, condition);
 
             Assert.Equal(["big.iso"], page.Items.Select(i => i.Name));
             Assert.Equal(2, plans.Count); // 件数とページ
             Assert.All(plans, plan =>
             {
                 Assert.Contains(plan, d => d.Contains(expectedIndex, StringComparison.Ordinal));
-                Assert.DoesNotContain(plan, d => d.Contains("IX_Files_SearchFolderId", StringComparison.Ordinal));
                 Assert.False(ScansLargeTable(plan), $"{label}: {string.Join(" / ", plan)}");
             });
         }
     }
 
     [Fact]
-    public async Task NoCondition_FolderBrowse_UsesSearchFolderIndex()
+    public async Task NoCondition_FolderBrowse_OverTheCountLimit_PagesInStorageOrderWithoutSorting()
     {
-        var (page, plans) = await SearchWithPlansAsync(true, SearchOperator.And, _folderId);
+        var ct = TestContext.Current.CancellationToken;
+        var sp = _scope.ServiceProvider;
+        var recorder = new PlanRecorder();
+        var search = new SearchService(
+            sp.GetRequiredService<AppDbContext>(), _host.CreateFilesFactory(b => b.AddInterceptors(recorder)), sp.GetRequiredService<IAdminSettingsService>())
+        {
+            CountLimit = 1,
+        };
 
-        Assert.Equal(2, page.TotalCount);
-        Assert.Contains(plans[0], d => d.Contains("IX_Files_SearchFolderId", StringComparison.Ordinal));
+        var page = await search.SearchAsync(new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1), ct);
+
+        // フォルダの DB はそのフォルダだけを持つので、絞り込みの索引は要らない。件数は上限で打ち切って数え、並べ替えずに返す。
+        Assert.True(page.IsUnsorted);
+        Assert.DoesNotContain(recorder.Plans[1], d => d.Contains("TEMP B-TREE FOR ORDER BY", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EveryFolderDatabase_HasNoFolderIdIndexToMislead_TheQueryPlan()
+    {
+        // 以前は、共有の DB の SearchFolderId の索引が選ばれて、日時やサイズの索引が使われなかった。
+        await using var db = await _host.FilesFactory.OpenForWriteAsync(_folderId, TestContext.Current.CancellationToken);
+        var indexes = await db.Database
+            .SqlQueryRaw<string>("SELECT name AS Value FROM sqlite_master WHERE type = 'index'")
+            .ToListAsync(TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(indexes, name => name.Contains("SearchFolderId", StringComparison.Ordinal));
     }
 
     [Fact]
     public async Task OrOfFileNameAndExtension_StreamsFromFtsAndExtensionIndex()
     {
         var (page, plans) = await SearchWithPlansAsync(
-            true, SearchOperator.Or, null, C(SearchField.FileName, "report"), C(SearchField.Extension, "iso"));
+            true, SearchOperator.Or, _folderId, C(SearchField.FileName, "report"), C(SearchField.Extension, "iso"));
 
         Assert.Equal(["big.iso", "report.xlsx"], page.Items.Select(i => i.Name).Order());
         Assert.All(plans, plan =>
@@ -203,17 +221,14 @@ public sealed class SearchQueryPlanTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         var sp = _scope.ServiceProvider;
         var recorder = new PlanRecorder();
-        await using var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
-            .UseSqlite(_host.FilesDbConnectionString)
-            .AddInterceptors(recorder)
-            .Options);
-        var search = new SearchService(sp.GetRequiredService<AppDbContext>(), filesDb, sp.GetRequiredService<IAdminSettingsService>())
+        var search = new SearchService(
+            sp.GetRequiredService<AppDbContext>(), _host.CreateFilesFactory(b => b.AddInterceptors(recorder)), sp.GetRequiredService<IAdminSettingsService>())
         {
             CountLimit = 1,
         };
 
         var page = await search.SearchAsync(
-            new SearchRequest(_adminId, true, [C(SearchField.FolderName, "plan-main")], SearchOperator.And, null, null, 1), ct);
+            new SearchRequest(_adminId, true, [C(SearchField.FolderName, "plan-main")], SearchOperator.And, _folderId, null, 1), ct);
 
         Assert.True(page.IsUnsorted);
         var pagePlan = recorder.Plans[1];
@@ -221,7 +236,7 @@ public sealed class SearchQueryPlanTests : IAsyncLifetime
         Assert.DoesNotContain(pagePlan, d => d.Contains("TEMP B-TREE FOR ORDER BY", StringComparison.Ordinal));
     }
 
-    /// <summary>files.db に発行した SQL の実行計画を、同じ接続・同じパラメーターで EXPLAIN QUERY PLAN して記録する。</summary>
+    /// <summary>フォルダの DB に発行した SQL の実行計画を、同じ接続・同じパラメーターで EXPLAIN QUERY PLAN して記録する。</summary>
     private sealed class PlanRecorder : DbCommandInterceptor
     {
         public List<List<string>> Plans { get; } = [];

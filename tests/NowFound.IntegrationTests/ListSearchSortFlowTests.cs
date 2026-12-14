@@ -81,7 +81,7 @@ public sealed class ListSearchSortFlowTests : IDisposable
         {
             await admin.PostFormAsync("/SavedSearches/Create", "/SavedSearches",
             [
-                new("Name", name), new("IsPublic", isPublic), new("Operator", "And"), new("Sort", "Path"), new("Desc", "false"),
+                new("FolderId", "1"), new("Name", name), new("IsPublic", isPublic), new("Operator", "And"), new("Sort", "Path"), new("Desc", "false"),
                 new("Conditions[0].Field", "FileName"), new("Conditions[0].Text", "x"),
             ]);
         }

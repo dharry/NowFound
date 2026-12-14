@@ -8,50 +8,46 @@ using NowFound.Infrastructure.Data;
 
 namespace NowFound.Infrastructure.Indexing;
 
-/// <summary>フル再構築でのフォルダ 1 つ分の結果。</summary>
+/// <summary>フォルダ 1 つ分のフル再構築の結果。</summary>
 /// <param name="Entries">走査して新しく収集したエントリ数。</param>
+/// <param name="PreservedEntries">読めなかった箇所について、以前の DB から引き継いだエントリ数。</param>
 /// <param name="RootMissing">ルートが存在しない（ドライブ未接続など）ため走査せず、既存の内容を残した。</param>
 /// <param name="ReadErrors">読み取りエラーの件数。エラーの箇所は既存の内容を残す。</param>
-public sealed record RebuildFolderResult(int Entries, bool RootMissing, int ReadErrors);
-
-/// <param name="Entries">走査して収集したエントリ数（全フォルダ）。</param>
-/// <param name="PreservedEntries">読めなかった箇所について、以前の files.db から引き継いだエントリ数。</param>
-public sealed record RebuildResult(int Entries, int PreservedEntries);
+public sealed record RebuildResult(int Entries, int PreservedEntries, bool RootMissing, int ReadErrors);
 
 /// <summary>
-/// フル走査で files.db を作り直す。
+/// フル走査で、検索対象フォルダの DB（folder-{Id}.db）を作り直す。
 /// <list type="number">
-///   <item>新しい DB（files.db.rebuild）に、インデックスと FTS のトリガーを外した状態で走査結果を投入する。</item>
+///   <item>新しい DB（folder-{Id}.db.rebuild）に、インデックスと FTS のトリガーを外した状態で走査結果を投入する。</item>
 ///   <item>投入後にインデックス・FTS・統計情報をまとめて作る（1 行ずつ更新するより大幅に速い）。</item>
-///   <item>SQLite のオンラインバックアップで、完成した中身を files.db に書き写す。</item>
+///   <item>DB がまだなければ、完成した DB をそのまま置く。あれば SQLite のオンラインバックアップで書き写す。</item>
 /// </list>
-/// Web が files.db を開いたままでも、書き写しは 1 つのトランザクションで行われ、Web はその間も以前の内容で検索でき、
-/// 完了と同時に新しい内容に切り替わる（WAL のため）。書き写しより前に失敗した場合、files.db には一切触れない。
+/// Web が DB を開いたままでも、書き写しは 1 つのトランザクションで行われ、Web はその間も以前の内容で検索でき、
+/// 完了と同時に新しい内容に切り替わる（WAL のため）。書き写しより前に失敗した場合、既存の DB には一切触れない。
 /// </summary>
 /// <remarks>
-/// ルートが存在しないフォルダと、読み取りエラーになった箇所は、差分更新と同じく既存の内容を消さないよう、
-/// 以前の files.db から該当する行を引き継ぐ。その収集状態（IndexFolderStates）も以前のものを残す。
+/// ルートが存在しない場合と、読み取りエラーになった箇所は、差分更新と同じく既存の内容を消さないよう、
+/// 以前の DB から該当する行を引き継ぐ。その収集状態（IndexState）も以前のものを残す。
 /// </remarks>
 public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_000, ILogger<IndexRebuilder>? logger = null)
 {
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
 
-    /// <summary>作り直し中の DB のパス（files.db の隣）。</summary>
+    /// <summary>作り直し中の DB のパス（DB の隣）。</summary>
     public static string RebuildPathFor(string filesDbPath) => Path.GetFullPath(filesDbPath) + ".rebuild";
 
-    public async Task<RebuildResult> RebuildAsync(
-        string filesDbPath,
-        IReadOnlyList<IndexTarget> targets,
-        Action<IndexTarget, RebuildFolderResult>? onFolderCompleted = null,
-        CancellationToken ct = default)
+    /// <param name="filesDbPath">このフォルダの DB のパス（folder-{Id}.db）。なくてもよい（新しく作る）。</param>
+    public async Task<RebuildResult> RebuildAsync(string filesDbPath, IndexTarget target, CancellationToken ct = default)
     {
         var livePath = Path.GetFullPath(filesDbPath);
         var rebuildPath = RebuildPathFor(livePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(livePath)!);
         DeleteDatabaseFiles(rebuildPath);
         try
         {
-            var pageSize = await ReadPageSizeAsync(livePath, ct);
-            int entries, preserved;
+            var liveExists = File.Exists(livePath);
+            var pageSize = liveExists ? await ReadPageSizeAsync(livePath, ct) : (long?)null;
+            RebuildResult result;
             await using (var db = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
                 .UseSqlite(ConnectionString(rebuildPath))
                 .Options))
@@ -60,7 +56,11 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
                 try
                 {
                     // バックアップ先（WAL）とページサイズが違うと書き写せないため、作成前に合わせる。
-                    await ExecuteAsync(db, $"PRAGMA page_size={pageSize.ToString(CultureInfo.InvariantCulture)};", ct);
+                    if (pageSize is { } size)
+                    {
+                        await ExecuteAsync(db, $"PRAGMA page_size={size.ToString(CultureInfo.InvariantCulture)};", ct);
+                    }
+
                     await db.Database.MigrateAsync(ct);
 
                     // 作り直し中の DB は失敗したら捨てるだけなので、ジャーナルとディスク同期を省いて速くする。
@@ -68,25 +68,23 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
                     var deferred = await DropIndexesAndTriggersAsync(db, ct);
 
                     var plan = new PreservationPlan();
-                    var states = new List<(int FolderId, string Hash, DateTime ScannedAt)>();
-                    var owners = new Dictionary<string, int>(StringComparer.Ordinal);
-                    entries = 0;
+                    DateTime? scannedAt;
+                    int entries, readErrors;
                     await using (var session = await FilesWriteSession.BeginAsync(db, commitInterval, ct))
                     {
-                        foreach (var target in targets)
-                        {
-                            var folder = await LoadFolderAsync(session, target, owners, plan, states, ct);
-                            entries += folder.Entries;
-                            onFolderCompleted?.Invoke(target, folder);
-                        }
-
+                        (entries, readErrors, scannedAt) = await LoadFolderAsync(session, target, plan, ct);
                         await session.CompleteAsync(ct);
                     }
 
                     await RebuildIndexesAsync(db, deferred, ct);
-                    preserved = await PreserveExistingAsync(db, livePath, plan, ct);
-                    await SaveStatesAsync(db, states, ct);
+                    var preserved = liveExists ? await PreserveExistingAsync(db, livePath, plan, ct) : 0;
+                    if (scannedAt is { } at)
+                    {
+                        await SaveStateAsync(db, target, at, ct);
+                    }
+
                     await ExecuteAsync(db, $"PRAGMA analysis_limit={FilesDbMaintenance.AnalysisLimit}; ANALYZE;", ct);
+                    result = new RebuildResult(entries, preserved, plan.WholeFolder, readErrors);
                 }
                 finally
                 {
@@ -94,10 +92,21 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
                 }
             }
 
-            await CopyIntoAsync(rebuildPath, livePath, ct);
+            if (liveExists)
+            {
+                await CopyIntoAsync(rebuildPath, livePath, ct);
+            }
+            else
+            {
+                // まだ DB がない（Web が開くことはない）ので、完成した DB をそのまま置く。5 GB 規模でも書き写しの時間がかからない。
+                ct.ThrowIfCancellationRequested();
+                File.Move(rebuildPath, livePath);
+            }
+
             _logger.LogInformation(
-                "files.db was rebuilt: {Entries} entries, {Preserved} entries kept from unreadable locations", entries, preserved);
-            return new RebuildResult(entries, preserved);
+                "{Db} was rebuilt: {Entries} entries, {Preserved} entries kept from unreadable locations",
+                Path.GetFileName(livePath), result.Entries, result.PreservedEntries);
+            return result;
         }
         finally
         {
@@ -105,47 +114,41 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
         }
     }
 
-    /// <summary>以前の files.db から引き継ぐ範囲。</summary>
+    /// <summary>以前の DB から引き継ぐ範囲。</summary>
     private sealed class PreservationPlan
     {
-        /// <summary>フォルダ全体を引き継ぐ（ルートが存在しない）。</summary>
-        public HashSet<int> WholeFolders { get; } = [];
+        /// <summary>全体を引き継ぐ（ルートが存在しない）。</summary>
+        public bool WholeFolder { get; set; }
 
         /// <summary>読み取りエラーのパス（その項目自身と、フォルダならその配下を引き継ぐ）。</summary>
-        public List<(int FolderId, string Path)> FailedPaths { get; } = [];
+        public List<string> FailedPaths { get; } = [];
 
-        /// <summary>収集状態を以前のまま残すフォルダ。</summary>
-        public HashSet<int> KeepStates { get; } = [];
-
-        public bool IsEmpty => WholeFolders.Count == 0 && FailedPaths.Count == 0;
+        /// <summary>収集状態を以前のまま残す。</summary>
+        public bool KeepState { get; set; }
     }
 
-    private async Task<RebuildFolderResult> LoadFolderAsync(
-        FilesWriteSession session,
-        IndexTarget target,
-        Dictionary<string, int> owners,
-        PreservationPlan plan,
-        List<(int FolderId, string Hash, DateTime ScannedAt)> states,
-        CancellationToken ct)
+    /// <returns>収集したエントリ数、読み取りエラー数、走査の開始時刻（収集状態を新しくするとき。以前のままにするなら null）。</returns>
+    private async Task<(int Entries, int ReadErrors, DateTime? ScannedAt)> LoadFolderAsync(
+        FilesWriteSession session, IndexTarget target, PreservationPlan plan, CancellationToken ct)
     {
-        var folderId = target.SearchFolderId;
         if (!Directory.Exists(target.Path))
         {
             // ドライブ未接続などで誤って全削除しないよう、以前の内容をそのまま引き継ぐ。
-            plan.WholeFolders.Add(folderId);
-            plan.KeepStates.Add(folderId);
-            return new RebuildFolderResult(0, RootMissing: true, ReadErrors: 0);
+            plan.WholeFolder = true;
+            plan.KeepState = true;
+            return (0, 0, null);
         }
 
         var scannedAt = DateTime.UtcNow;
         var directoryIds = new Dictionary<string, int>(StringComparer.Ordinal);
+        var owners = new Dictionary<string, int>(StringComparer.Ordinal);
         var failedPaths = new List<string>();
 
         async Task<int> DirectoryIdAsync(string path)
         {
             if (!directoryIds.TryGetValue(path, out var id))
             {
-                id = await session.InsertDirectoryAsync(folderId, path, ct);
+                id = await session.InsertDirectoryAsync(path, ct);
                 directoryIds[path] = id;
             }
 
@@ -181,25 +184,22 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
             }
 
             var directoryId = await DirectoryIdAsync(entry.FolderPath);
-            await session.InsertFileAsync(folderId, directoryId, entry, await OwnerIdAsync(entry.Owner), ct);
+            await session.InsertFileAsync(directoryId, entry, await OwnerIdAsync(entry.Owner), ct);
             count++;
         }
 
         if (failedPaths.Count == 0)
         {
-            states.Add((folderId, IndexSynchronizer.ComputeSettingsHash(target), scannedAt));
-        }
-        else
-        {
-            // 差分更新と同じく、読めなかった箇所は消さず、次回に再試行させるため収集状態も更新しない。
-            plan.FailedPaths.AddRange(failedPaths.Select(p => (folderId, p)));
-            plan.KeepStates.Add(folderId);
-            _logger.LogWarning(
-                "Folder {FolderId} ({Path}) had {Count} read errors; the existing entries there are kept.",
-                folderId, target.Path, failedPaths.Count);
+            return (count, 0, scannedAt);
         }
 
-        return new RebuildFolderResult(count, RootMissing: false, ReadErrors: failedPaths.Count);
+        // 差分更新と同じく、読めなかった箇所は消さず、次回に再試行させるため収集状態も更新しない。
+        plan.FailedPaths.AddRange(failedPaths);
+        plan.KeepState = true;
+        _logger.LogWarning(
+            "Folder {FolderId} ({Path}) had {Count} read errors; the existing entries there are kept.",
+            target.SearchFolderId, target.Path, failedPaths.Count);
+        return (count, failedPaths.Count, null);
     }
 
     /// <summary>Files / Directories / Owners のインデックスとトリガーを外し、その定義（CREATE 文）を返す。</summary>
@@ -248,10 +248,10 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
         }
     }
 
-    /// <summary>読めなかった箇所の行を、以前の files.db から引き継ぐ。引き継いだエントリ数を返す。</summary>
+    /// <summary>読めなかった箇所の行を、以前の DB から引き継ぐ。引き継いだエントリ数を返す。</summary>
     private static async Task<int> PreserveExistingAsync(FilesDbContext db, string livePath, PreservationPlan plan, CancellationToken ct)
     {
-        if (plan.KeepStates.Count == 0)
+        if (!plan.KeepState)
         {
             return 0;
         }
@@ -267,52 +267,52 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
         try
         {
             await ExecuteAsync(db, """
-                CREATE TEMP TABLE PreserveFolders (SearchFolderId INTEGER PRIMARY KEY);
-                CREATE TEMP TABLE PreserveTrees (SearchFolderId INTEGER NOT NULL, Exact TEXT NOT NULL, Lower TEXT NOT NULL, Upper TEXT NOT NULL);
-                CREATE TEMP TABLE PreserveEntries (SearchFolderId INTEGER NOT NULL, DirPath TEXT NOT NULL, Name TEXT NOT NULL);
+                CREATE TEMP TABLE PreserveTrees (Exact TEXT NOT NULL, Lower TEXT NOT NULL, Upper TEXT NOT NULL);
+                CREATE TEMP TABLE PreserveEntries (DirPath TEXT NOT NULL, Name TEXT NOT NULL);
                 CREATE TEMP TABLE PreservedFileIds (Id INTEGER PRIMARY KEY);
                 """, ct);
 
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
-            await InsertRowsAsync(connection, transaction, "INSERT INTO temp.PreserveFolders VALUES ($a);", plan.WholeFolders.Select(id => new object[] { id }), ct);
 
             var separator = Path.DirectorySeparatorChar;
             var trees = new List<object[]>();
             var items = new List<object[]>();
-            foreach (var (folderId, path) in plan.FailedPaths)
+            foreach (var path in plan.FailedPaths)
             {
                 // 保存されているパスの表記（末尾の区切り文字の有無）に依らず一致させるため、両方の表記で登録する。
                 var trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 var lower = trimmed + separator;
                 var upper = trimmed + (char)(separator + 1);
-                trees.Add([folderId, trimmed, lower, upper]);
-                trees.Add([folderId, lower, lower, upper]);
+                trees.Add([trimmed, lower, upper]);
+                trees.Add([lower, lower, upper]);
 
                 var parent = Path.GetDirectoryName(trimmed);
                 var name = Path.GetFileName(trimmed);
                 if (parent is not null && name.Length > 0)
                 {
                     var parentTrimmed = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    items.Add([folderId, parentTrimmed, name]);
-                    items.Add([folderId, parentTrimmed + separator, name]);
+                    items.Add([parentTrimmed, name]);
+                    items.Add([parentTrimmed + separator, name]);
                 }
             }
 
-            await InsertRowsAsync(connection, transaction, "INSERT INTO temp.PreserveTrees VALUES ($a, $b, $c, $d);", trees, ct);
-            await InsertRowsAsync(connection, transaction, "INSERT INTO temp.PreserveEntries VALUES ($a, $b, $c);", items, ct);
+            await InsertRowsAsync(connection, transaction, "INSERT INTO temp.PreserveTrees VALUES ($a, $b, $c);", trees, ct);
+            await InsertRowsAsync(connection, transaction, "INSERT INTO temp.PreserveEntries VALUES ($a, $b);", items, ct);
+
+            if (plan.WholeFolder)
+            {
+                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO temp.PreservedFileIds SELECT Id FROM old.Files;", ct);
+            }
 
             await ExecuteAsync(connection, transaction, """
                 INSERT OR IGNORE INTO temp.PreservedFileIds
-                SELECT f.Id FROM old.Files AS f WHERE f.SearchFolderId IN (SELECT SearchFolderId FROM temp.PreserveFolders);
-
-                INSERT OR IGNORE INTO temp.PreservedFileIds
                 SELECT f.Id FROM temp.PreserveTrees AS t
-                JOIN old.Directories AS d ON d.SearchFolderId = t.SearchFolderId AND (d.Path = t.Exact OR (d.Path >= t.Lower AND d.Path < t.Upper))
+                JOIN old.Directories AS d ON (d.Path = t.Exact OR (d.Path >= t.Lower AND d.Path < t.Upper))
                 JOIN old.Files AS f ON f.DirectoryId = d.Id;
 
                 INSERT OR IGNORE INTO temp.PreservedFileIds
                 SELECT f.Id FROM temp.PreserveEntries AS e
-                JOIN old.Directories AS d ON d.SearchFolderId = e.SearchFolderId AND d.Path = e.DirPath
+                JOIN old.Directories AS d ON d.Path = e.DirPath
                 JOIN old.Files AS f ON f.DirectoryId = d.Id AND f.Name = e.Name;
 
                 INSERT OR IGNORE INTO main.Owners (Name)
@@ -320,29 +320,29 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
                 JOIN old.Files AS f ON f.Id = p.Id
                 JOIN old.Owners AS o ON o.Id = f.OwnerId;
 
-                INSERT OR IGNORE INTO main.Directories (SearchFolderId, Path)
-                SELECT DISTINCT d.SearchFolderId, d.Path FROM temp.PreservedFileIds AS p
+                INSERT OR IGNORE INTO main.Directories (Path)
+                SELECT DISTINCT d.Path FROM temp.PreservedFileIds AS p
                 JOIN old.Files AS f ON f.Id = p.Id
                 JOIN old.Directories AS d ON d.Id = f.DirectoryId;
                 """, ct);
 
             // 今回の走査で収集できた行（同じフォルダ・同じ名前）があれば、そちらを優先する（OR IGNORE）。
             var preserved = await ExecuteAsync(connection, transaction, """
-                INSERT OR IGNORE INTO main.Files (SearchFolderId, DirectoryId, Name, IsDirectory, Size, Extension, OwnerId, ModifiedAt, CreatedAt)
-                SELECT f.SearchFolderId, nd.Id, f.Name, f.IsDirectory, f.Size, f.Extension, no.Id, f.ModifiedAt, f.CreatedAt
+                INSERT OR IGNORE INTO main.Files (DirectoryId, Name, IsDirectory, Size, Extension, OwnerId, ModifiedAt, CreatedAt)
+                SELECT nd.Id, f.Name, f.IsDirectory, f.Size, f.Extension, no.Id, f.ModifiedAt, f.CreatedAt
                 FROM temp.PreservedFileIds AS p
                 JOIN old.Files AS f ON f.Id = p.Id
                 JOIN old.Directories AS d ON d.Id = f.DirectoryId
-                JOIN main.Directories AS nd ON nd.SearchFolderId = d.SearchFolderId AND nd.Path = d.Path
+                JOIN main.Directories AS nd ON nd.Path = d.Path
                 LEFT JOIN old.Owners AS o ON o.Id = f.OwnerId
                 LEFT JOIN main.Owners AS no ON no.Name = o.Name;
                 """, ct);
 
             // 収集状態は以前のまま残す（次回の差分更新で、読めなかった箇所を再試行させる）。
-            await InsertRowsAsync(connection, transaction, """
-                INSERT INTO main.IndexFolderStates (SearchFolderId, SettingsHash, LastScanUtc, LastFullScanUtc)
-                SELECT SearchFolderId, SettingsHash, LastScanUtc, LastFullScanUtc FROM old.IndexFolderStates WHERE SearchFolderId = $a;
-                """, plan.KeepStates.Select(id => new object[] { id }), ct);
+            await ExecuteAsync(connection, transaction, """
+                INSERT INTO main.IndexState (SearchFolderId, SettingsHash, LastScanUtc, LastFullScanUtc)
+                SELECT SearchFolderId, SettingsHash, LastScanUtc, LastFullScanUtc FROM old.IndexState;
+                """, ct);
 
             await transaction.CommitAsync(ct);
             return preserved;
@@ -353,21 +353,20 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
         }
     }
 
-    private static async Task SaveStatesAsync(
-        FilesDbContext db, List<(int FolderId, string Hash, DateTime ScannedAt)> states, CancellationToken ct)
+    private static async Task SaveStateAsync(FilesDbContext db, IndexTarget target, DateTime scannedAt, CancellationToken ct)
     {
         var connection = (SqliteConnection)db.Database.GetDbConnection();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
         await InsertRowsAsync(
             connection,
             transaction,
-            "INSERT INTO IndexFolderStates (SearchFolderId, SettingsHash, LastScanUtc, LastFullScanUtc) VALUES ($a, $b, $c, $c);",
-            states.Select(s => new object[] { s.FolderId, s.Hash, s.ScannedAt.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) }),
+            "INSERT INTO IndexState (SearchFolderId, SettingsHash, LastScanUtc, LastFullScanUtc) VALUES ($a, $b, $c, $c);",
+            [[target.SearchFolderId, IndexSynchronizer.ComputeSettingsHash(target), scannedAt.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture)]],
             ct);
         await transaction.CommitAsync(ct);
     }
 
-    /// <summary>作り直した DB の中身を、SQLite のオンラインバックアップで files.db に書き写す。</summary>
+    /// <summary>作り直した DB の中身を、SQLite のオンラインバックアップで既存の DB に書き写す。</summary>
     private static async Task CopyIntoAsync(string rebuildPath, string livePath, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -377,7 +376,7 @@ public sealed class IndexRebuilder(FileScanner scanner, int commitInterval = 50_
         await destination.OpenAsync(ct);
         await using (var command = destination.CreateCommand())
         {
-            // 書き写しには files.db の書き込みロックが要る（Web は読むだけなので通常は待たない）。
+            // 書き写しには DB の書き込みロックが要る（Web は読むだけなので通常は待たない）。
             command.CommandText = "PRAGMA busy_timeout=30000;";
             await command.ExecuteNonQueryAsync(ct);
         }

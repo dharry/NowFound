@@ -93,6 +93,7 @@ public class HomeControllerTests
         var controller = CreateController(isIncremental: true);
         var model = new SearchViewModel
         {
+            FolderId = 1,
             Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "test" }],
         };
 
@@ -113,11 +114,84 @@ public class HomeControllerTests
     }
 
     [Fact]
+    public async Task Index_WithoutAFolder_DoesNotSearch_AndShowsTheFolderList()
+    {
+        var controller = CreateController(isIncremental: false);
+        _searchService.Setup(s => s.GetAccessibleFoldersAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _savedSearchService.Setup(s => s.ListAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _adminSettings.Setup(a => a.GetIncrementalSearchAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IncrementalSearchSettings.Default);
+        var model = new SearchViewModel();
+
+        var result = await controller.Index(model, CancellationToken.None);
+
+        Assert.IsType<ViewResult>(result);
+        Assert.Null(model.Result);
+        Assert.Empty(model.Warnings); // 条件のない初期表示は、警告なしでフォルダ一覧を出す。
+        _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        _logService.Verify(l => l.WriteAsync(It.IsAny<OperationLogEntry>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Index_WithConditionsButNoFolder_WarnsAndDoesNotSearchOrLog(bool incremental)
+    {
+        // フォルダごとに DB が別なので、フォルダなしの検索（URL の直接指定など）は行わない。
+        var controller = CreateController(isIncremental: incremental);
+        _searchService.Setup(s => s.GetAccessibleFoldersAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AccessibleFolder(1, "Main", "/main")]);
+        _savedSearchService.Setup(s => s.ListAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _adminSettings.Setup(a => a.GetIncrementalSearchAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IncrementalSearchSettings.Default);
+        var model = new SearchViewModel { Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "test" }] };
+
+        var result = await controller.Index(model, CancellationToken.None);
+
+        Assert.True(result is ViewResult or PartialViewResult);
+        Assert.Null(model.Result);
+        Assert.Single(model.Warnings);
+        Assert.Equal(incremental ? 1 : 1, model.Folders.Count);
+        _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        _logService.Verify(l => l.WriteAsync(It.IsAny<OperationLogEntry>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Index_WithAFolder_SearchesThatFolderAndLogsTheSearch()
+    {
+        var controller = CreateController(isIncremental: false);
+        _searchService.Setup(s => s.GetAccessibleFoldersAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AccessibleFolder(7, "Main", "/main")]);
+        _savedSearchService.Setup(s => s.ListAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _adminSettings.Setup(a => a.GetIncrementalSearchAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IncrementalSearchSettings.Default);
+        SearchRequest? sent = null;
+        _searchService.Setup(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<SearchRequest, CancellationToken>((r, _) => sent = r)
+            .ReturnsAsync(new SearchPage([], 1, 100, 0));
+        var model = new SearchViewModel
+        {
+            FolderId = 7,
+            Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "test" }],
+        };
+
+        await controller.Index(model, CancellationToken.None);
+
+        Assert.Equal(7, sent!.FolderId);
+        _logService.Verify(l => l.WriteAsync(It.IsAny<OperationLogEntry>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task Index_WhenNormalRequest_ReturnsFullViewResult_AndLoadsAllMasterData()
     {
         var controller = CreateController(isIncremental: false);
         var model = new SearchViewModel
         {
+            FolderId = 1,
             Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "test" }],
         };
 
@@ -242,6 +316,8 @@ public class HomeControllerTests
         var controller = CreateController(isIncremental: true);
         var model = new SearchViewModel
         {
+            FolderId = 1,
+
             // 拡張子は制限なしなので 2 文字でもよい。
             Conditions =
             [
@@ -254,6 +330,19 @@ public class HomeControllerTests
 
         Assert.Empty(model.Hints);
         _searchService.Verify(s => s.SearchAsync(It.IsAny<SearchRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Export_WithoutAFolder_IsRejected()
+    {
+        var controller = CreateController(isAdmin: true);
+        var model = new SearchViewModel { Conditions = [new SearchCondition { Field = SearchField.FileName, Text = "test" }] };
+
+        var result = await controller.Export(model, ct: CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        _searchService.Verify(
+            s => s.ExportAsync(It.IsAny<SearchRequest>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
 using NowFound.Indexer;
 
 namespace NowFound.UnitTests;
@@ -77,19 +78,35 @@ public sealed class IndexerLockTests : IDisposable
     }
 
     [Fact]
-    public void RealProcess_WhileAnotherHoldsTheLock_ExitsWithCode4WithoutTouchingFilesDb()
+    public async Task RealProcess_WhileAnotherHoldsTheFolderLock_SkipsThatFolderAndExitsWithCode4WithoutCreatingItsDatabase()
     {
         var dll = typeof(IndexerOptions).Assembly.Location;
         Assert.SkipUnless(
             File.Exists(Path.ChangeExtension(dll, ".runtimeconfig.json")),
             "The indexer's runtime configuration is not in the test output.");
 
+        // main.db に検索対象フォルダを 1 つ登録する（フォルダの DB の名前は folder-{Id}.db）。
         var mainDb = Path.Combine(_dir, "main.db");
-        File.WriteAllText(mainDb, string.Empty); // 存在確認だけを通す（ロックの判定が先に行われる）
-        using var held = IndexerLock.TryAcquire(FilesDb());
+        var filesDir = Path.Combine(_dir, "files");
+        Directory.CreateDirectory(filesDir);
+        int folderId;
+        var scanRoot = Path.Combine(_dir, "scan-root");
+        Directory.CreateDirectory(scanRoot);
+        await using (var main = new NowFound.Infrastructure.Data.AppDbContext(new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<NowFound.Infrastructure.Data.AppDbContext>()
+            .UseSqlite($"Data Source={mainDb};Pooling=False").Options))
+        {
+            await main.Database.MigrateAsync(TestContext.Current.CancellationToken);
+            var folder = new NowFound.Domain.Entities.SearchFolder { Name = "F", Path = scanRoot };
+            main.SearchFolders.Add(folder);
+            await main.SaveChangesAsync(TestContext.Current.CancellationToken);
+            folderId = folder.Id;
+        }
+
+        var folderDb = Path.Combine(filesDir, $"folder-{folderId}.db");
+        using var held = IndexerLock.TryAcquire(folderDb);
         Assert.NotNull(held);
 
-        using var process = Process.Start(new ProcessStartInfo("dotnet", $"\"{dll}\" --main-db \"{mainDb}\" --files-db \"{FilesDb()}\"")
+        using var process = Process.Start(new ProcessStartInfo("dotnet", $"\"{dll}\" --main-db \"{mainDb}\" --files-dir \"{filesDir}\"")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -97,11 +114,12 @@ public sealed class IndexerLockTests : IDisposable
             WorkingDirectory = _dir,
         })!;
         var stderr = process.StandardError.ReadToEnd();
-        process.StandardOutput.ReadToEnd();
+        var stdout = process.StandardOutput.ReadToEnd();
         Assert.True(process.WaitForExit(30_000), "プロセスが終了しない");
 
         Assert.Equal(4, process.ExitCode);
-        Assert.Contains("already running", stderr);
-        Assert.False(File.Exists(FilesDb()));
+        Assert.Contains("another", stderr);
+        Assert.Contains("[skipped]", stdout);
+        Assert.False(File.Exists(folderDb));
     }
 }

@@ -187,7 +187,7 @@ public sealed class ListSearchSortTests : IAsyncLifetime
     {
         var adminId = (await Get<IUserAdminService>().ListAsync(Ct)).Single().Id;
         var service = Get<ISavedSearchService>();
-        var query = new SavedQuery(SearchOperator.And, [new SearchCondition { Field = SearchField.FileName, Text = "x" }], null, null, SearchSortKey.Path, false);
+        var query = new SavedQuery(SearchOperator.And, [new SearchCondition { Field = SearchField.FileName, Text = "x" }], 1, null, SearchSortKey.Path, false);
         await service.CreateAsync(adminId, true, new SavedSearchMeta("delta", "first note", false, true), query, Ct);
         await service.CreateAsync(adminId, true, new SavedSearchMeta("alpha", "zzz", true, false), query, Ct);
         await service.CreateAsync(adminId, true, new SavedSearchMeta("charlie", null, false, false), query, Ct);

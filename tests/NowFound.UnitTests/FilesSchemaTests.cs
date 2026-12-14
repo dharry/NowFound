@@ -186,14 +186,14 @@ public sealed class FilesSchemaTests : IAsyncLifetime
     [Fact]
     public async Task SameNameInSameDirectory_IsRejected_ButAllowedInDifferentDirectories()
     {
-        var first = new DirectoryEntry { SearchFolderId = 1, Path = "C:\\a" };
-        var second = new DirectoryEntry { SearchFolderId = 1, Path = "C:\\b" };
+        var first = new DirectoryEntry { Path = "C:\\a" };
+        var second = new DirectoryEntry { Path = "C:\\b" };
         _db.Directories.AddRange(first, second);
         await _db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         FileEntry Entry(int directoryId) => new()
         {
-            SearchFolderId = 1, DirectoryId = directoryId, Name = "same.txt", Extension = "txt",
+            DirectoryId = directoryId, Name = "same.txt", Extension = "txt",
             ModifiedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow,
         };
 
@@ -211,71 +211,6 @@ public sealed class FilesSchemaTests : IAsyncLifetime
         await SyncAsync();
 
         await Assert.ThrowsAnyAsync<Exception>(() => _db.Directories.ExecuteDeleteAsync(TestContext.Current.CancellationToken));
-    }
-
-    [Fact]
-    public async Task SyncAll_WithNoTargets_RemovesFilesDirectoriesAndFtsEntries()
-    {
-        Write("sub/a.txt");
-        var synchronizer = new IndexSynchronizer(_scanner, racyWindow: TimeSpan.Zero);
-        await synchronizer.SyncAllAsync(_db, [Target()], ct: TestContext.Current.CancellationToken);
-
-        await synchronizer.SyncAllAsync(_db, [], ct: TestContext.Current.CancellationToken);
-
-        Assert.Empty(await _db.Files.ToListAsync(TestContext.Current.CancellationToken));
-        Assert.Empty(await _db.Directories.ToListAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(0, await CountAsync("SELECT COUNT(*) AS Value FROM DirectoriesFts WHERE DirectoriesFts MATCH '\"sub\"'"));
-        Assert.Equal(0, await CountAsync("SELECT COUNT(*) AS Value FROM FilesFts WHERE FilesFts MATCH '\"a.txt\"'"));
-    }
-
-    [Fact]
-    public async Task Migration_FromThePreviousSchema_RecreatesTablesAndForcesFullScan()
-    {
-        var migrator = _db.GetService<IMigrator>();
-
-        // 変更前のスキーマ（フルパス列あり）に戻し、旧形式のデータと「前回実行済み」の状態を入れる。
-        await migrator.MigrateAsync("AddIndexFolderState", TestContext.Current.CancellationToken);
-        Assert.Contains("FullPath", await StringsAsync("SELECT name AS Value FROM pragma_table_info('Files')"));
-        await _db.Database.ExecuteSqlRawAsync(
-            "INSERT INTO Files(SearchFolderId,Name,FolderPath,FullPath,IsDirectory,Size,Extension,Owner,ModifiedAt,CreatedAt) " +
-            "VALUES (1,'old.txt','C:\\x','C:\\x\\old.txt',0,1,'txt','alice','2026-01-01 00:00:00','2026-01-01 00:00:00')", TestContext.Current.CancellationToken);
-        await _db.Database.ExecuteSqlRawAsync(
-            "INSERT INTO IndexFolderStates(SearchFolderId,SettingsHash,LastScanUtc,LastFullScanUtc) " +
-            "VALUES (1,'h','2026-01-01 00:00:00','2026-01-01 00:00:00')", TestContext.Current.CancellationToken);
-
-        await migrator.MigrateAsync(cancellationToken: TestContext.Current.CancellationToken);
-
-        // 新スキーマ。旧データは持ち越さず、状態も消える（次回の Indexer が必ずフル走査になる）。
-        var columns = await StringsAsync("SELECT name AS Value FROM pragma_table_info('Files')");
-        Assert.DoesNotContain("FullPath", columns);
-        Assert.Contains("DirectoryId", columns);
-        Assert.Equal(0, await _db.Files.CountAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(0, await _db.IndexFolderStates.CountAsync(TestContext.Current.CancellationToken));
-        var objects = await StringsAsync("SELECT name AS Value FROM sqlite_master WHERE type IN ('table','trigger')");
-        Assert.Contains("FilesFts", objects);
-        Assert.Contains("DirectoriesFts", objects);
-        Assert.Contains("Files_au", objects);
-        Assert.Contains("Directories_ad", objects);
-
-        // 再収集できる。
-        Write("a.txt");
-        var result = await SyncAsync();
-        Assert.Equal(1, result.Added);
-    }
-
-    [Fact]
-    public async Task Migration_Down_RestoresThePreviousSchema()
-    {
-        var migrator = _db.GetService<IMigrator>();
-
-        await migrator.MigrateAsync("AddIndexFolderState", TestContext.Current.CancellationToken);
-
-        var objects = await StringsAsync("SELECT name AS Value FROM sqlite_master WHERE type IN ('table','trigger')");
-        Assert.DoesNotContain("Directories", objects);
-        Assert.DoesNotContain("Owners", objects);
-        Assert.DoesNotContain("DirectoriesFts", objects);
-        Assert.Contains("FilesFts", objects);
-        Assert.Contains("FullPath", await StringsAsync("SELECT name AS Value FROM pragma_table_info('Files')"));
     }
 
     private sealed class OwnerScanner : FileScanner

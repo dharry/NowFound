@@ -53,13 +53,13 @@ public sealed class FilesWriteSessionTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         await using var session = await FilesWriteSession.BeginAsync(_db, commitInterval: 3, ct);
 
-        var dirId = await session.InsertDirectoryAsync(1, @"C:\data", ct);  // 1 件目
-        await session.InsertFileAsync(1, dirId, Entry("a.txt"), null, ct); // 2
-        await session.InsertFileAsync(1, dirId, Entry("b.txt"), null, ct); // 3 → コミット
+        var dirId = await session.InsertDirectoryAsync(@"C:\data", ct);  // 1 件目
+        await session.InsertFileAsync(dirId, Entry("a.txt"), null, ct); // 2
+        await session.InsertFileAsync(dirId, Entry("b.txt"), null, ct); // 3 → コミット
         Assert.Equal(1, session.CommitCount);
         Assert.Equal(2, await CommittedFileCountAsync());
 
-        await session.InsertFileAsync(1, dirId, Entry("c.txt"), null, ct); // 1（未コミット）
+        await session.InsertFileAsync(dirId, Entry("c.txt"), null, ct); // 1（未コミット）
         Assert.Equal(2, await CommittedFileCountAsync());
 
         await session.CompleteAsync(ct);
@@ -73,9 +73,9 @@ public sealed class FilesWriteSessionTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         await using (var session = await FilesWriteSession.BeginAsync(_db, commitInterval: 2, ct))
         {
-            var dirId = await session.InsertDirectoryAsync(1, @"C:\data", ct);
-            await session.InsertFileAsync(1, dirId, Entry("kept.txt"), null, ct); // ここでコミット
-            await session.InsertFileAsync(1, dirId, Entry("lost.txt"), null, ct);
+            var dirId = await session.InsertDirectoryAsync(@"C:\data", ct);
+            await session.InsertFileAsync(dirId, Entry("kept.txt"), null, ct); // ここでコミット
+            await session.InsertFileAsync(dirId, Entry("lost.txt"), null, ct);
         }
 
         _db.ChangeTracker.Clear();
@@ -93,10 +93,10 @@ public sealed class FilesWriteSessionTests : IAsyncLifetime
         int dirId, ownerId;
         await using (var session = await FilesWriteSession.BeginAsync(_db, commitInterval: 100, ct))
         {
-            dirId = await session.InsertDirectoryAsync(7, @"C:\data", ct);
+            dirId = await session.InsertDirectoryAsync(@"C:\data", ct);
             ownerId = await session.InsertOwnerAsync(@"DOMAIN\alice", ct);
-            await session.InsertFileAsync(7, dirId, Entry("report.txt", size: 1234), ownerId, ct);
-            await session.InsertFileAsync(7, dirId, Entry("sub", size: null, isDirectory: true), null, ct);
+            await session.InsertFileAsync(dirId, Entry("report.txt", size: 1234), ownerId, ct);
+            await session.InsertFileAsync(dirId, Entry("sub", size: null, isDirectory: true), null, ct);
 
             var loaded = (await session.LoadFolderFilesAsync(dirId, ct)).OrderBy(f => f.Name).ToList();
             Assert.Equal(2, loaded.Count);
@@ -111,7 +111,6 @@ public sealed class FilesWriteSessionTests : IAsyncLifetime
         // EF Core から読んでも同じ値（日時の書式が EF Core と同じであること）。
         _db.ChangeTracker.Clear();
         var file = await _db.Files.Include(f => f.Directory).Include(f => f.Owner).SingleAsync(f => f.Name == "report.txt", ct);
-        Assert.Equal(7, file.SearchFolderId);
         Assert.Equal(@"C:\data", file.Directory!.Path);
         Assert.Equal(@"DOMAIN\alice", file.Owner!.Name);
         Assert.Equal("txt", file.Extension);
@@ -125,9 +124,9 @@ public sealed class FilesWriteSessionTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         await using (var session = await FilesWriteSession.BeginAsync(_db, commitInterval: 100, ct))
         {
-            var dirId = await session.InsertDirectoryAsync(1, @"C:\data", ct);
-            await session.InsertFileAsync(1, dirId, Entry("alpha-report.txt"), null, ct);
-            await session.InsertFileAsync(1, dirId, Entry("beta-report.txt"), null, ct);
+            var dirId = await session.InsertDirectoryAsync(@"C:\data", ct);
+            await session.InsertFileAsync(dirId, Entry("alpha-report.txt"), null, ct);
+            await session.InsertFileAsync(dirId, Entry("beta-report.txt"), null, ct);
             var rows = await session.LoadFolderFilesAsync(dirId, ct);
 
             var alpha = rows.Single(r => r.Name == "alpha-report.txt");
@@ -179,7 +178,7 @@ public sealed class FilesWriteSessionTests : IAsyncLifetime
             () => new IndexSynchronizer(new BrokenScanner(brokenPath), batchSize: 4).SyncAsync(_db, target, ct: ct));
 
         // 失敗したので状態は保存されない。次の実行は（途中までコミットされた内容があっても）正しく揃う。
-        Assert.Equal(0, await _db.IndexFolderStates.CountAsync(ct));
+        Assert.Equal(0, await _db.IndexStates.CountAsync(ct));
         await new IndexSynchronizer(new FileScanner(), batchSize: 4).SyncAsync(_db, target, ct: ct);
 
         _db.ChangeTracker.Clear();

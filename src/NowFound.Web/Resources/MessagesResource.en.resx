@@ -144,6 +144,9 @@
   <data name="Error.SavedSearch.NameTooLong" xml:space="preserve">
     <value>The name can be up to {0} characters.</value>
   </data>
+  <data name="Error.SavedSearch.FolderRequired" xml:space="preserve">
+    <value>Choose the folder to search before saving.</value>
+  </data>
   <data name="Error.SavedSearch.NoConditions" xml:space="preserve">
     <value>There are no search conditions to save. Run a search with a keyword or other conditions first.</value>
   </data>

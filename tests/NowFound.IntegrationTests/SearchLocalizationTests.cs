@@ -20,6 +20,7 @@ public sealed class SearchLocalizationTests : IDisposable
     private static Task<HttpResponseMessage> SaveAsync(HttpClient client, string name, bool isPublic) =>
         client.PostFormAsync("/SavedSearches/Create", "/SavedSearches",
         [
+            new("FolderId", "1"),
             new("Name", name),
             new("IsPublic", isPublic ? "true" : "false"),
             new("Operator", "And"),
@@ -34,7 +35,7 @@ public sealed class SearchLocalizationTests : IDisposable
     {
         var admin = await AdminAsync("en");
 
-        var page = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc&Conditions[0].SizeValue=-1", TestContext.Current.CancellationToken);
+        var page = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc&Conditions[0].SizeValue=-1", TestContext.Current.CancellationToken);
 
         Assert.Contains("<title>Search", page);
         Assert.Contains(">Side panel</button>", page);
@@ -59,7 +60,7 @@ public sealed class SearchLocalizationTests : IDisposable
     {
         var admin = await AdminAsync("en");
 
-        var page = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
+        var page = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
 
         foreach (var japanese in new[] { "サイドパネル", "詳細条件", "条件を追加", "該当するファイルはありません", "表示する列", "検索を保存", "キャンセル", "コピー", "更新日時" })
         {
@@ -72,7 +73,7 @@ public sealed class SearchLocalizationTests : IDisposable
     {
         var admin = await AdminAsync("ja");
 
-        var page = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
+        var page = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
 
         Assert.Contains("サイドパネル", page);
         Assert.Contains("該当するファイルはありません。", page);
@@ -85,7 +86,7 @@ public sealed class SearchLocalizationTests : IDisposable
         var admin = await AdminAsync("en");
 
         var page = await admin.GetStringAsync(
-            "/?Conditions[0].Field=Size&Conditions[0].SizeComparison=GreaterOrEqual&Conditions[0].SizeValue=-5&Conditions[0].SizeUnit=KB",
+            "/?FolderId=1&Conditions[0].Field=Size&Conditions[0].SizeComparison=GreaterOrEqual&Conditions[0].SizeValue=-5&Conditions[0].SizeUnit=KB",
             TestContext.Current.CancellationToken);
 
         Assert.Contains("Specify the size as a number of 0 or more.", page);

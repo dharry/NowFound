@@ -39,7 +39,8 @@ public sealed class SavedSearchServiceTests : IAsyncLifetime
         await _host.DisposeAsync();
     }
 
-    private static SavedQuery Query(string text = "report", SearchOperator op = SearchOperator.And, int? folderId = null) =>
+    /// <summary>保存する検索は検索対象フォルダの指定が必要（検索はフォルダごと）。既定はフォルダ 1。</summary>
+    private static SavedQuery Query(string text = "report", SearchOperator op = SearchOperator.And, int? folderId = 1) =>
         new(op, [new SearchCondition { Field = SearchField.FileName, Text = text }], folderId, null, SearchSortKey.Path, false);
 
     private static SavedSearchMeta Meta(string name, bool isPublic = false, bool pinned = false, string? description = null) =>
@@ -181,13 +182,55 @@ public sealed class SavedSearchServiceTests : IAsyncLifetime
         var tooMany = new SavedQuery(
             SearchOperator.And,
             [.. Enumerable.Range(0, 11).Select(i => new SearchCondition { Field = SearchField.FileName, Text = $"t{i}" })],
-            null, null, SearchSortKey.Path, false);
+            1, null, SearchSortKey.Path, false);
         var tooLong = Query(new string('x', 201));
 
         Assert.False((await _service.CreateAsync(_user1, false, Meta("e"), Empty(), TestContext.Current.CancellationToken)).Result.Succeeded);
         Assert.False((await _service.CreateAsync(_user1, false, Meta("m"), tooMany, TestContext.Current.CancellationToken)).Result.Succeeded);
+        Assert.False((await _service.CreateAsync(_user1, false, Meta("f"), Query(folderId: null), TestContext.Current.CancellationToken)).Result.Succeeded);
         Assert.False((await _service.CreateAsync(_user1, false, Meta("l"), tooLong, TestContext.Current.CancellationToken)).Result.Succeeded);
         Assert.Empty(await _service.ListAsync(_user1, false, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Create_WithoutAFolder_IsRejected_BecauseTheSearchIsPerFolder()
+    {
+        var result = await _service.CreateAsync(_user1, false, Meta("nofolder"), Query(folderId: null), TestContext.Current.CancellationToken);
+
+        Assert.False(result.Result.Succeeded);
+        Assert.Equal("Error.SavedSearch.FolderRequired", result.Result.Errors.Single().Key);
+        Assert.Empty(await _service.ListAsync(_user1, false, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Overwrite_WithoutAFolder_IsRejected_AndKeepsTheStoredQuery()
+    {
+        var id = await CreateAsync(_user1, false, "keep");
+
+        var result = await _service.OverwriteQueryAsync(id, _user1, false, Query("changed", folderId: null), TestContext.Current.CancellationToken);
+
+        Assert.Equal("Error.SavedSearch.FolderRequired", result.Errors.Single().Key);
+        Assert.Equal("report", (await _service.GetAsync(id, _user1, false, TestContext.Current.CancellationToken))!.Query!.Conditions.Single().Text);
+    }
+
+    [Fact]
+    public async Task ASearchStoredWithoutAFolder_StillLoads_SoItCanBeOpenedAndSavedAgainWithAFolder()
+    {
+        // フォルダごとに DB を分ける前に保存した検索（フォルダなし）。消さず、開いてフォルダを選べるようにする。
+        var legacy = SavedQueryJson.Serialize(Query("legacy", folderId: null));
+        var id = await CreateAsync(_user1, false, "legacy");
+        await using (var scope = _host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.SavedSearches.Where(s => s.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.QueryJson, legacy), TestContext.Current.CancellationToken);
+        }
+
+        var loaded = (await _service.GetAsync(id, _user1, false, TestContext.Current.CancellationToken))!.Query!;
+        Assert.Null(loaded.FolderId);
+        Assert.Equal("legacy", loaded.Conditions.Single().Text);
+
+        Assert.True((await _service.OverwriteQueryAsync(id, _user1, false, loaded with { FolderId = 2 }, TestContext.Current.CancellationToken)).Succeeded);
+        Assert.Equal(2, (await _service.GetAsync(id, _user1, false, TestContext.Current.CancellationToken))!.Query!.FolderId);
     }
 
     [Fact]
@@ -243,7 +286,7 @@ public sealed class SavedSearchServiceTests : IAsyncLifetime
         Assert.True(detail.Summary.IsPinned);
         Assert.Equal("changed", detail.Query!.Conditions.Single().Text);
         Assert.Equal(SearchOperator.Or, detail.Query.Operator);
-        Assert.False((await _service.OverwriteQueryAsync(id, _user1, false, Query("  "), TestContext.Current.CancellationToken)).Succeeded);
+        Assert.True((await _service.OverwriteQueryAsync(id, _user1, false, Query("  "), TestContext.Current.CancellationToken)).Succeeded); // フォルダだけの検索は保存できる。
     }
 
     [Fact]
@@ -362,6 +405,7 @@ public sealed class SavedSearchServiceTests : IAsyncLifetime
         Assert.Contains("\"Version\":1", json);
         Assert.Contains("\"Operator\":\"Or\"", json);
         Assert.Contains("\"Field\":\"FileName\"", json);
-        Assert.DoesNotContain("FolderId", json);
+        Assert.Contains("\"FolderId\":1", json);
+        Assert.DoesNotContain("FolderId", SavedQueryJson.Serialize(Query("abc", folderId: null))); // 未指定は書かない。
     }
 }

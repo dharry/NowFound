@@ -127,7 +127,7 @@ public class SizeConditionModelTests
     public void SavedQueryRules_KeepsSizeConditions_AndDropsUnusableOnes()
     {
         var normalized = SavedQueryRules.Normalize(new SavedQuery(
-            SearchOperator.And, [Size(10, SizeUnit.KB), Size(-3), Size(null)], null, null, SearchSortKey.Path, false));
+            SearchOperator.And, [Size(10, SizeUnit.KB), Size(-3), Size(null)], 1, null, SearchSortKey.Path, false));
 
         var kept = Assert.Single(normalized.Conditions);
         Assert.Equal(10m, kept.SizeValue);
@@ -143,7 +143,7 @@ public class SizeConditionModelTests
 
         foreach (var condition in new[] { bad, badUnit })
         {
-            var query = SavedQueryRules.Normalize(new SavedQuery(SearchOperator.And, [condition], null, null, SearchSortKey.Path, false));
+            var query = SavedQueryRules.Normalize(new SavedQuery(SearchOperator.And, [condition], 1, null, SearchSortKey.Path, false));
             Assert.Equal("Error.SavedSearch.InvalidCondition", SavedQueryRules.Validate(query)?.Key);
         }
     }
@@ -231,7 +231,7 @@ public sealed class SizeConditionSearchTests : IAsyncLifetime
         await settings.SaveFolderAsync(new FolderEdit { Name = "Size", Path = Root });
         _folderId = (await settings.ListFoldersAsync()).Single().Id;
 
-        var seeder = new FilesSeeder(sp.GetRequiredService<FilesDbContext>());
+        var seeder = new FilesSeeder(sp.GetRequiredService<IFilesDbFactory>());
         await seeder.AddAsync(_folderId, Root, "zero.bin", "bin", 0);
         await seeder.AddAsync(_folderId, Root, "tiny.bin", "bin", 1);
         await seeder.AddAsync(_folderId, Root, "small.bin", "bin", 50);

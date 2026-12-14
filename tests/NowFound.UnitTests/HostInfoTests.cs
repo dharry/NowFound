@@ -72,32 +72,53 @@ public class HostInfoTests
         Assert.Equal(Environment.Version.ToString(), basic.Runtime.Version);
     }
 
+    /// <summary>検索対象フォルダを main.db に登録する（フォルダごとの DB は、そのフォルダの分だけ表示される）。</summary>
+    private static async Task<int> AddFolderAsync(TestHost host, string name)
+    {
+        await using var scope = host.Services.CreateAsyncScope();
+        var settings = scope.ServiceProvider.GetRequiredService<NowFound.Application.Settings.IAdminSettingsService>();
+        var path = Path.Combine(Path.GetTempPath(), "hostinfo-" + name);
+        await settings.SaveFolderAsync(new NowFound.Application.Settings.FolderEdit { Name = name, Path = path }, TestContext.Current.CancellationToken);
+        return (await settings.ListFoldersAsync(TestContext.Current.CancellationToken)).Single(f => f.Name == name).Id;
+    }
+
     [Fact]
-    public async Task GetAsync_ReturnsThreeDatabases_WithVersionPathAndSize_AndFilesCount()
+    public async Task GetAsync_ReturnsMainOpeAndOneDatabasePerSearchFolder_WithVersionPathAndSize()
     {
         await using var host = await TestHost.CreateAsync();
-        await using (var seedScope = host.Services.CreateAsyncScope())
+        var first = await AddFolderAsync(host, "First");
+        var second = await AddFolderAsync(host, "Second");
+        await using (var seeder = host.CreateSeeder())
         {
-            var seeder = new FilesSeeder(seedScope.ServiceProvider.GetRequiredService<FilesDbContext>());
-            await seeder.AddAsync(1, "/data", "a.txt", ".txt", 10);
-            await seeder.AddAsync(1, "/data", "b.txt", ".txt", 20);
-            await seeder.AddAsync(1, "/data", "sub", isDirectory: true);
+            await seeder.AddAsync(first, "/data", "a.txt", ".txt", 10);
+            await seeder.AddAsync(first, "/data", "b.txt", ".txt", 20);
+            await seeder.AddAsync(first, "/data", "sub", isDirectory: true);
+            await seeder.AddAsync(second, "/other", "c.txt", ".txt", 30);
         }
 
         await using var scope = host.Services.CreateAsyncScope();
         var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(["main", "ope", "files"], info.Databases.Select(d => d.Name));
+        Assert.Equal(["main", "ope", "files", "files"], info.Databases.Select(d => d.Name));
+        Assert.Equal(["First", "Second"], info.Databases.Where(d => d.Name == "files").Select(d => d.Label));
         Assert.All(info.Databases, d =>
         {
             Assert.Equal("SQLite", d.Provider);
             Assert.False(string.IsNullOrWhiteSpace(d.EngineVersion));
             Assert.False(string.IsNullOrWhiteSpace(d.Path));
             Assert.True(d.SizeBytes > 0);
+            Assert.False(d.NotIndexed);
         });
-        var files = info.Databases.Single(d => d.Name == "files").Tables;
-        Assert.Equal(3, files.Single(t => t.Table == "Files").Rows);
-        Assert.Equal(1, files.Single(t => t.Table == "Directories").Rows);
+
+        // フォルダごとの DB のパスは folder-{Id}.db。
+        Assert.EndsWith($"folder-{first}.db", info.Databases[2].Path);
+        Assert.EndsWith($"folder-{second}.db", info.Databases[3].Path);
+
+        // 件数は、そのフォルダの DB の分だけ。
+        var firstTables = info.Databases[2].Tables;
+        Assert.Equal(3, firstTables.Single(t => t.Table == "Files").Rows);
+        Assert.Equal(1, firstTables.Single(t => t.Table == "Directories").Rows);
+        Assert.Equal(1, info.Databases[3].Tables.Single(t => t.Table == "Files").Rows);
         Assert.All(info.Databases, d => Assert.NotEmpty(d.Tables));
         Assert.Contains(info.Databases.Single(d => d.Name == "main").Tables, t => t.Table == "AspNetUsers" && t.Rows >= 1);
     }
@@ -106,21 +127,20 @@ public class HostInfoTests
         await db.Database.ExecuteSqlRawAsync("PRAGMA analysis_limit=1000; ANALYZE;", TestContext.Current.CancellationToken);
 
     [Fact]
-    public async Task GetAsync_FilesDbWithStatistics_ReadsRowCountsFromStatisticsInsteadOfCounting()
+    public async Task GetAsync_FolderDbWithStatistics_ReadsRowCountsFromStatisticsInsteadOfCounting()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var host = await TestHost.CreateAsync();
-        await using (var seedScope = host.Services.CreateAsyncScope())
+        var folderId = await AddFolderAsync(host, "Stats");
+        await using (var seeder = host.CreateSeeder())
         {
-            var filesDb = seedScope.ServiceProvider.GetRequiredService<FilesDbContext>();
-            var seeder = new FilesSeeder(filesDb);
-            await seeder.AddAsync(1, "/data", "a.txt", ".txt", 10);
-            await seeder.AddAsync(1, "/data", "b.txt", ".txt", 20);
-            await seeder.AddAsync(1, "/data/sub", "c.txt", ".txt", 30);
-            await AnalyzeAsync(filesDb); // Indexer が収集の最後に行う ANALYZE と同じ。
+            await seeder.AddAsync(folderId, "/data", "a.txt", ".txt", 10);
+            await seeder.AddAsync(folderId, "/data", "b.txt", ".txt", 20);
+            await seeder.AddAsync(folderId, "/data/sub", "c.txt", ".txt", 30);
+            await AnalyzeAsync(await seeder.DatabaseAsync(folderId)); // Indexer が収集の最後に行う ANALYZE と同じ。
 
             // ANALYZE の後に増えた行は、次の収集（ANALYZE）までは件数に入らない（COUNT(*) していない）。
-            await seeder.AddAsync(1, "/data", "late.txt", ".txt", 40);
+            await seeder.AddAsync(folderId, "/data", "late.txt", ".txt", 40);
         }
 
         await using var scope = host.Services.CreateAsyncScope();
@@ -130,8 +150,8 @@ public class HostInfoTests
         Assert.Equal(new TableCount("Files", 3, FromStatistics: true), files["Files"]);
         Assert.Equal(new TableCount("Directories", 2, FromStatistics: true), files["Directories"]);
 
-        // 統計のないテーブル（ANALYZE の時点で空だった IndexFolderStates など）は COUNT(*) で数える。
-        Assert.Equal(new TableCount("IndexFolderStates", 0), files["IndexFolderStates"]);
+        // 統計のないテーブル（ANALYZE の時点で空だった IndexState など）は COUNT(*) で数える。
+        Assert.Equal(new TableCount("IndexState", 0), files["IndexState"]);
     }
 
     [Fact]
@@ -155,11 +175,67 @@ public class HostInfoTests
     }
 
     [Fact]
-    public async Task GetAsync_WithEmptyFilesDb_CountsZero()
+    public async Task GetAsync_FolderWithoutDatabase_IsReportedAsNotIndexed()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var folderId = await AddFolderAsync(host, "Pending");
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(TestContext.Current.CancellationToken);
+
+        var files = Assert.Single(info.Databases, d => d.Name == "files");
+        Assert.True(files.NotIndexed);
+        Assert.Equal("Pending", files.Label);
+        Assert.EndsWith($"folder-{folderId}.db", files.Path);
+        Assert.Null(files.SizeBytes);
+        Assert.Null(files.LastScanUtc);
+        Assert.Empty(files.Tables);
+
+        // 画面を見るだけでは DB を作らない。
+        Assert.False(host.FilesFactory.Exists(folderId));
+    }
+
+    [Fact]
+    public async Task GetAsync_FolderDb_ReportsTheLastScanTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await TestHost.CreateAsync();
+        var folderId = await AddFolderAsync(host, "Scanned");
+        var scannedAt = new DateTime(2026, 12, 1, 3, 4, 5, DateTimeKind.Utc);
+        await using (var db = await host.FilesFactory.OpenForWriteAsync(folderId, ct))
+        {
+            db.IndexStates.Add(new NowFound.Domain.Entities.IndexState
+            {
+                SearchFolderId = folderId, SettingsHash = "h", LastScanUtc = scannedAt, LastFullScanUtc = scannedAt,
+            });
+            await db.SaveChangesAsync(ct);
+        }
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(ct);
+
+        Assert.Equal(scannedAt, info.Databases.Single(d => d.Name == "files").LastScanUtc);
+    }
+
+    [Fact]
+    public async Task GetAsync_WithoutSearchFolders_HasOnlyMainAndOperationLog()
     {
         await using var host = await TestHost.CreateAsync();
         await using var scope = host.Services.CreateAsyncScope();
 
+        var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["main", "ope"], info.Databases.Select(d => d.Name));
+    }
+
+    [Fact]
+    public async Task GetAsync_EmptyFolderDb_CountsZero()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var folderId = await AddFolderAsync(host, "Empty");
+        await (await host.FilesFactory.OpenForWriteAsync(folderId, TestContext.Current.CancellationToken)).DisposeAsync();
+
+        await using var scope = host.Services.CreateAsyncScope();
         var info = await scope.ServiceProvider.GetRequiredService<IHostInfoService>().GetAsync(TestContext.Current.CancellationToken);
 
         Assert.All(info.Databases.Single(d => d.Name == "files").Tables, t =>

@@ -86,7 +86,7 @@ public sealed class ListPagingFlowTests : IDisposable
         {
             await admin.PostFormAsync("/SavedSearches/Create", "/SavedSearches",
             [
-                new("Name", name), new("IsPublic", "false"), new("Operator", "And"), new("Sort", "Path"), new("Desc", "false"),
+                new("FolderId", "1"), new("Name", name), new("IsPublic", "false"), new("Operator", "And"), new("Sort", "Path"), new("Desc", "false"),
                 new("Conditions[0].Field", "FileName"), new("Conditions[0].Text", "x"),
             ]);
         }

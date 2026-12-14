@@ -10,8 +10,17 @@ public class FooterInfoTests
     private static Task<FooterInfo> GetAsync(AsyncServiceScope scope) =>
         scope.ServiceProvider.GetRequiredService<IFooterInfoService>().GetAsync(TestContext.Current.CancellationToken);
 
-    private static IndexFolderState State(int folderId, DateTime lastScan) =>
+    private static IndexState State(int folderId, DateTime lastScan) =>
         new() { SearchFolderId = folderId, SettingsHash = "h", LastScanUtc = lastScan, LastFullScanUtc = lastScan };
+
+    /// <summary>フォルダの DB（folder-{Id}.db）に、そのフォルダの収集状態を書き込む。</summary>
+    private static async Task SeedStateAsync(TestHost host, IndexState state)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = await host.FilesFactory.OpenForWriteAsync(state.SearchFolderId, ct);
+        db.IndexStates.Add(state);
+        await db.SaveChangesAsync(ct);
+    }
 
     [Fact]
     public async Task NeverIndexed_HasNoUpdateTime_AndReportsMachineName()
@@ -26,17 +35,13 @@ public class FooterInfoTests
     }
 
     [Fact]
-    public async Task Indexed_ReturnsLatestScanTimeAcrossFolders()
+    public async Task Indexed_ReturnsLatestScanTimeAcrossFolderDatabases()
     {
         await using var host = await TestHost.CreateAsync();
         var older = new DateTime(2026, 10, 1, 1, 0, 0, DateTimeKind.Utc);
         var newer = new DateTime(2026, 10, 5, 2, 30, 0, DateTimeKind.Utc);
-        await using (var seed = host.Services.CreateAsyncScope())
-        {
-            var db = seed.ServiceProvider.GetRequiredService<FilesDbContext>();
-            db.IndexFolderStates.AddRange(State(1, older), State(2, newer));
-            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        }
+        await SeedStateAsync(host, State(1, older));
+        await SeedStateAsync(host, State(2, newer));
 
         await using var scope = host.Services.CreateAsyncScope();
 
@@ -50,10 +55,9 @@ public class FooterInfoTests
         await using (var first = host.Services.CreateAsyncScope())
         {
             Assert.Null((await GetAsync(first)).FilesUpdatedUtc);
-            var db = first.ServiceProvider.GetRequiredService<FilesDbContext>();
-            db.IndexFolderStates.Add(State(1, DateTime.UtcNow));
-            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
+
+        await SeedStateAsync(host, State(1, DateTime.UtcNow));
 
         await using var second = host.Services.CreateAsyncScope();
 

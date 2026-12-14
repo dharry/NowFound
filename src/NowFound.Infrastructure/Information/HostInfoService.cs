@@ -7,7 +7,7 @@ using NowFound.Infrastructure.Data;
 namespace NowFound.Infrastructure.Information;
 
 /// <summary>稼働ホスト・.NET・各 DB の情報を集める。DB への問い合わせは軽い読み取り（バージョン取得と COUNT）だけ。</summary>
-public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext operationLogDb, FilesDbContext filesDb) : IHostInfoService
+public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext operationLogDb, IFilesDbFactory files) : IHostInfoService
 {
     public BasicHostInfo GetBasic() => new(Environment.MachineName, CollectRuntime());
 
@@ -17,11 +17,14 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
         {
             await DescribeAsync("main", mainDb, useStatistics: false, ct),
             await DescribeAsync("ope", operationLogDb, useStatistics: false, ct),
-
-            // files.db は数千万件になり、COUNT(*) は索引を丸ごと読む（2,000 万件で約 270 MB）。ディスクから読むと数秒かかるため、
-            // 書き込む唯一のプロセスである Indexer が収集の最後に ANALYZE で記録した行数（sqlite_stat1）を使う。
-            await DescribeAsync("files", filesDb, useStatistics: true, ct),
         };
+
+        // ファイル情報の DB は検索対象フォルダごとに 1 つ。main.db にあるフォルダの分だけを、Id の順に出す。
+        var folders = await mainDb.SearchFolders.AsNoTracking().OrderBy(f => f.Id).Select(f => new { f.Id, f.Name }).ToListAsync(ct);
+        foreach (var folder in folders)
+        {
+            databases.Add(await DescribeFolderAsync(folder.Id, folder.Name, ct));
+        }
 
         return new HostInfo(CollectHost(), CollectRuntime(), databases);
     }
@@ -82,6 +85,21 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
     /// <param name="useStatistics">
     /// 行数を統計情報（sqlite_stat1）から読む。統計のないテーブル（ANALYZE 前など）は COUNT(*) で数える。
     /// </param>
+    private async Task<DatabaseSummary> DescribeFolderAsync(int folderId, string folderName, CancellationToken ct)
+    {
+        using var db = files.OpenForRead(folderId);
+        if (db is null)
+        {
+            return new DatabaseSummary("files", "SQLite", null, files.PathFor(folderId), null, [], Label: folderName, NotIndexed: true);
+        }
+
+        // 件数は数千万件になり、COUNT(*) は索引を丸ごと読む（2,000 万件で約 270 MB）。ディスクから読むと数秒かかるため、
+        // 書き込む唯一のプロセスである Indexer が収集の最後に ANALYZE で記録した行数（sqlite_stat1）を使う。
+        var summary = await DescribeAsync("files", db, useStatistics: true, ct);
+        var scanned = await db.IndexStates.AsNoTracking().MaxAsync(s => (DateTime?)s.LastScanUtc, ct);
+        return summary with { Label = folderName, LastScanUtc = scanned };
+    }
+
     private static async Task<DatabaseSummary> DescribeAsync(string name, DbContext db, bool useStatistics, CancellationToken ct)
     {
         var provider = db.Database.ProviderName ?? string.Empty;

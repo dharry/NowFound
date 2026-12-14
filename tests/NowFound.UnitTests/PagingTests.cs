@@ -137,7 +137,7 @@ public sealed class ListPagingServiceTests : IAsyncLifetime
         var users = Get<IUserAdminService>();
         var adminId = (await users.ListAsync(Ct)).Single().Id;
         var service = Get<ISavedSearchService>();
-        var query = new SavedQuery(SearchOperator.And, [new SearchCondition { Field = SearchField.FileName, Text = "x" }], null, null, SearchSortKey.Path, false);
+        var query = new SavedQuery(SearchOperator.And, [new SearchCondition { Field = SearchField.FileName, Text = "x" }], 1, null, SearchSortKey.Path, false);
         foreach (var name in new[] { "d", "b", "a", "c" })
         {
             await service.CreateAsync(adminId, true, new SavedSearchMeta(name, null, false, name == "d"), query, Ct);

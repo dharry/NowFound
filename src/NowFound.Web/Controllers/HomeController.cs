@@ -86,13 +86,18 @@ public class HomeController(
             return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
         }
 
-        // 条件もフォルダ指定もない初期表示では検索しない（収集順の先頭を並べても意味がなく、毎回 files.db を引くため）。
-        // 代わりに、検索対象のフォルダ一覧を出す。
-        if (model.Conditions.All(c => c.IsEmpty) && model.FolderId is null && string.IsNullOrEmpty(model.FolderPath))
+        // 検索対象フォルダの指定がなければ検索しない。DB は検索対象フォルダごとに分かれており、検索は必ず 1 つのフォルダに対して行う。
+        // 代わりに、検索対象のフォルダ一覧を出す。条件が付いていた（URL の直接指定など）ときは、フォルダを選ぶよう案内する。
+        if (model.FolderId is not { } searchFolderId)
         {
             if (isIncremental)
             {
                 model.Folders = await searchService.GetAccessibleFoldersAsync(UserId, IsAdmin, ct);
+            }
+
+            if (model.Conditions.Any(c => !c.IsEmpty))
+            {
+                model.Warnings.Add(localizer["Search.Warning.FolderRequired"].Value);
             }
 
             model.Result = null;
@@ -101,9 +106,9 @@ public class HomeController(
 
         // 条件指定またはフォルダ絞り込みを伴う検索の 1 ページ目のみ記録する（ページ送りでの重複を避ける）。
         // インクリメンタルサーチの途中経過は、入力のたびに記録が溢れるため記録しない（Enter / 検索ボタンでの実行は記録する）。
-        if (!isIncremental && model.Page <= 1 && (model.FolderId is not null || model.Conditions.Any(c => !c.IsEmpty)))
+        if (!isIncremental && model.Page <= 1)
         {
-            var folderName = model.Folders.FirstOrDefault(f => f.Id == model.FolderId)?.Name;
+            var folderName = model.Folders.FirstOrDefault(f => f.Id == searchFolderId)?.Name;
             var description = SearchDescriber.Describe(model.Conditions, model.Operator, folderName, model.FolderPath, localizer);
             await requestLogger.LogAsync(
                 OperationType.Search,
@@ -113,7 +118,7 @@ public class HomeController(
         }
 
         model.Result = await searchService.SearchAsync(
-            new SearchRequest(UserId, IsAdmin, model.Conditions, model.Operator, model.FolderId, model.FolderPath, model.Page, model.Sort, model.Desc),
+            new SearchRequest(UserId, IsAdmin, model.Conditions, model.Operator, searchFolderId, model.FolderPath, model.Page, model.Sort, model.Desc),
             ct);
         return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
     }
@@ -192,6 +197,12 @@ public class HomeController(
             return BadRequest(string.Join(' ', model.Warnings.DefaultIfEmpty(this.Translate("Error.SavedSearch.InvalidCondition"))));
         }
 
+        // 検索と同じく、検索対象フォルダの指定が必要（フォルダごとに DB が別）。
+        if (model.FolderId is not { } exportFolderId)
+        {
+            return BadRequest(localizer["Search.Warning.FolderRequired"].Value);
+        }
+
         using var lease = exportLimiter.TryEnter();
         if (lease is null)
         {
@@ -222,7 +233,7 @@ public class HomeController(
         Response.Headers.CacheControl = "no-store";
 
         var items = searchService.ExportAsync(
-            new SearchRequest(UserId, IsAdmin, conditions, model.Operator, model.FolderId, model.FolderPath, 1, model.Sort, model.Desc),
+            new SearchRequest(UserId, IsAdmin, conditions, model.Operator, exportFolderId, model.FolderPath, 1, model.Sort, model.Desc),
             settings.MaxRows,
             ct);
 

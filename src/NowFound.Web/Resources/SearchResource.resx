@@ -138,6 +138,12 @@
   <data name="Search.Folder.NarrowTitle" xml:space="preserve">
     <value>このフォルダ配下に絞り込む</value>
   </data>
+  <data name="Search.ChooseFolderHint" xml:space="preserve">
+    <value>検索するフォルダを選んでください。フォルダを選ぶと検索できます。</value>
+  </data>
+  <data name="Search.Results.NotIndexed" xml:space="preserve">
+    <value>このフォルダは、まだ収集されていません。管理者が Indexer を実行すると検索できるようになります。</value>
+  </data>
   <data name="Search.FolderUnavailable" xml:space="preserve">
     <value>指定されたフォルダは存在しないか、アクセス権がありません。結果は表示されません。</value>
   </data>
@@ -202,7 +208,7 @@
     <value>★ 保存</value>
   </data>
   <data name="Search.Save.TitleDisabled" xml:space="preserve">
-    <value>検索してから保存できます</value>
+    <value>フォルダを選ぶと保存できます</value>
   </data>
   <data name="Search.Save.TitleEnabled" xml:space="preserve">
     <value>現在の検索条件をブックマークに保存します</value>
@@ -247,7 +253,7 @@
     <value>検索</value>
   </data>
   <data name="Search.Tree.All" xml:space="preserve">
-    <value>すべて</value>
+    <value>フォルダ一覧に戻る</value>
   </data>
   <data name="Search.Tree.Expand" xml:space="preserve">
     <value>展開</value>
@@ -263,6 +269,9 @@
   </data>
   <data name="Search.Tree.NoFolders" xml:space="preserve">
     <value>閲覧できるフォルダがありません。管理者にグループへの割り当てを依頼してください。</value>
+  </data>
+  <data name="Search.Warning.FolderRequired" xml:space="preserve">
+    <value>検索するフォルダを選んでください。フォルダを選ぶと検索できます。</value>
   </data>
   <data name="Search.Warning.InvalidSize" xml:space="preserve">
     <value>サイズは 0 以上の数値で指定してください。使えない値のサイズ条件は無視しました。</value>

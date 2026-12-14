@@ -47,14 +47,13 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
         await admin.PostFormAsync("/Folders/Save", "/Folders/Create", [new("Name", "Temp"), new("Path", root)]);
 
         await using var scope = _factory.Services.CreateAsyncScope();
-        var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-        var directory = new DirectoryEntry { SearchFolderId = 1, Path = root };
+        await using var files = await _factory.OpenFolderDbAsync(1);
+        var directory = new DirectoryEntry { Path = root };
         files.Directories.Add(directory);
         await files.SaveChangesAsync();
         var now = DateTime.UtcNow;
         files.Files.AddRange(names.Select(name => new FileEntry
         {
-            SearchFolderId = 1,
             DirectoryId = directory.Id,
             Name = name,
             Extension = Path.GetExtension(name).TrimStart('.').ToLowerInvariant(),

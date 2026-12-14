@@ -1,11 +1,19 @@
 namespace NowFound.Indexer;
 
 /// <summary>コマンドライン引数。解析に失敗した内容は <see cref="Errors"/> に入る。</summary>
+/// <param name="FilesDir">検索対象フォルダごとの DB（folder-{Id}.db）を置くディレクトリ。</param>
+/// <param name="Folders">収集する検索対象フォルダの Id（--folder）。空なら、すべてのフォルダ。</param>
 public sealed record IndexerOptions(
-    string MainDb, string FilesDb, bool Full, bool ShowHelp, IReadOnlyList<string> Errors, int Parallelism = IndexerOptions.DefaultParallelism)
+    string MainDb,
+    string FilesDir,
+    bool Full,
+    bool ShowHelp,
+    IReadOnlyList<string> Errors,
+    int Parallelism = IndexerOptions.DefaultParallelism,
+    IReadOnlyList<int>? Folders = null)
 {
     public const string DefaultMainDb = "main.db";
-    public const string DefaultFilesDb = "files.db";
+    public const string DefaultFilesDir = "files";
 
     /// <summary>同時に列挙するフォルダ数の既定値。</summary>
     public const int DefaultParallelism = 4;
@@ -18,7 +26,8 @@ public sealed record IndexerOptions(
     public static IndexerOptions Parse(IReadOnlyList<string> args)
     {
         var mainDb = DefaultMainDb;
-        var filesDb = DefaultFilesDb;
+        var filesDir = DefaultFilesDir;
+        var folders = new List<int>();
         var full = false;
         var help = false;
         var parallelism = DefaultParallelism;
@@ -43,9 +52,28 @@ public sealed record IndexerOptions(
             {
                 mainDb = ReadValue(name, inlineValue, args, ref i, errors) ?? mainDb;
             }
-            else if (name.Equals("--files-db", StringComparison.OrdinalIgnoreCase))
+            else if (name.Equals("--files-dir", StringComparison.OrdinalIgnoreCase))
             {
-                filesDb = ReadValue(name, inlineValue, args, ref i, errors) ?? filesDb;
+                filesDir = ReadValue(name, inlineValue, args, ref i, errors) ?? filesDir;
+            }
+            else if (name.Equals("--folder", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = ReadValue(name, inlineValue, args, ref i, errors);
+                if (value is not null)
+                {
+                    if (int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id)
+                        && id > 0)
+                    {
+                        if (!folders.Contains(id))
+                        {
+                            folders.Add(id);
+                        }
+                    }
+                    else
+                    {
+                        errors.Add($"{name} must be a search folder ID (a positive integer): {value}");
+                    }
+                }
             }
             else if (name.Equals("--parallel", StringComparison.OrdinalIgnoreCase))
             {
@@ -69,7 +97,7 @@ public sealed record IndexerOptions(
             }
         }
 
-        return new IndexerOptions(mainDb, filesDb, full, help, errors, parallelism);
+        return new IndexerOptions(mainDb, filesDir, full, help, errors, parallelism, folders);
     }
 
     /// <summary>ヘルプ（使い方）の本文。</summary>
@@ -77,7 +105,7 @@ public sealed record IndexerOptions(
         {programName} - NowFound file information collector
 
         Scans files according to the "search folders" configured in the Web console's main.db,
-        and creates/updates the search database files.db. File contents are never modified.
+        and creates/updates one search database per search folder (folder-<ID>.db). File contents are never modified.
 
         Usage:
           {programName} [options]
@@ -85,8 +113,11 @@ public sealed record IndexerOptions(
         Options:
           --main-db <path>    Web console settings DB (opened read-only)
                               Default: {DefaultMainDb} (current directory)
-          --files-db <path>   Output search DB. Created if missing; the schema is upgraded to the latest
-                              Default: {DefaultFilesDb} (current directory)
+          --files-dir <path>  Directory for the search DBs (folder-<ID>.db, one per search folder).
+                              Created if missing; each schema is upgraded to the latest
+                              Default: {DefaultFilesDir} (current directory)
+          --folder <id>       Only process the search folder with this ID (repeatable). Default: all folders.
+                              Use it to run a large folder on its own schedule
           --full              Rescan everything (full mode)
           --parallel <n>      Number of folders listed at the same time (1-{MaxParallelism})
                               Default: {DefaultParallelism}. Higher values help on network shares (SMB);
@@ -98,21 +129,23 @@ public sealed record IndexerOptions(
                               only changes are applied. Owners are looked up only for new or changed files.
           --full              Scans every folder and file. Also picks up files that were merely overwritten
                               and owner-only changes. It is slow, so it suits periodic runs (e.g. daily).
-                              files.db is rebuilt in a new database next to it (files.db.rebuild) and then
-                              copied into files.db at once; searches keep working on the previous content
-                              until the copy completes. Needs free disk space of about 3 times files.db.
-                              Entries of folders that are missing or unreadable are kept from the previous files.db.
+                              Each folder DB is rebuilt in a new database next to it (folder-<ID>.db.rebuild) and then
+                              copied into folder-<ID>.db at once; searches keep working on the previous content
+                              until the copy completes. Needs free disk space of about 3 times the folder DB.
+                              Entries of folders that are missing or unreadable are kept from the previous DB.
           The first run for a search folder, or a run after its path/exclude settings changed,
           automatically scans that folder in full even without --full.
 
         Examples:
           {programName}
-          {programName} --main-db D:\NowFound\main.db --files-db D:\NowFound\files.db
-          {programName} --main-db D:\NowFound\main.db --files-db D:\NowFound\files.db --full
+          {programName} --main-db D:\NowFound\main.db --files-dir D:\NowFound\files
+          {programName} --main-db D:\NowFound\main.db --files-dir D:\NowFound\files --full --folder 3
 
         Notes:
           - Specify the same main.db that the Web console uses with --main-db.
-          - Only one {programName} runs against the same files.db at a time; a second one exits with code 4.
+          - Only one {programName} runs against the same folder DB at a time. A folder whose DB is being processed by
+            another instance is skipped (the other folders are still processed) and the exit code is 4.
+          - DBs of search folders that were deleted in the Web console are removed.
           - Ctrl+C interrupts safely (results gathered so far are kept).
           - Warnings and errors are written to the logs directory next to the executable.
 
@@ -121,7 +154,7 @@ public sealed record IndexerOptions(
           1  Invalid arguments, or main.db not found
           2  Interrupted by Ctrl+C
           3  Terminated by an unexpected error
-          4  Another instance is already running for the same files.db (nothing was changed)
+          4  Some folders were skipped because another instance is processing the same folder DB
         """;
 
     private static (string Name, string? Value) SplitInlineValue(string arg)

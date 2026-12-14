@@ -20,8 +20,8 @@ public class SearchQueryInput
 
     public SavedQuery ToSavedQuery() => new(Operator, [.. Conditions], FolderId, FolderPath, Sort, Desc);
 
-    /// <summary>保存できる内容（空でない条件、またはフォルダ絞り込み）があるか。</summary>
-    public bool HasQuery => FolderId is not null || Conditions.Any(c => !c.IsEmpty);
+    /// <summary>保存できる内容があるか。検索は検索対象フォルダごとなので、フォルダの指定が必要（条件はなくてもよい）。</summary>
+    public bool HasQuery => FolderId is not null;
 }
 
 public class SearchViewModel : SearchQueryInput

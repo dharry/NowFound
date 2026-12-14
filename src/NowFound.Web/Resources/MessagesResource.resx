@@ -144,6 +144,9 @@
   <data name="Error.SavedSearch.NameTooLong" xml:space="preserve">
     <value>名前は {0} 文字までです。</value>
   </data>
+  <data name="Error.SavedSearch.FolderRequired" xml:space="preserve">
+    <value>保存するには、検索するフォルダを選んでください。</value>
+  </data>
   <data name="Error.SavedSearch.NoConditions" xml:space="preserve">
     <value>保存できる検索条件がありません。キーワードなどを指定して検索してから保存してください。</value>
   </data>

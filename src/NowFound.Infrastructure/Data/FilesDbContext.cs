@@ -4,7 +4,7 @@ using NowFound.Domain.Entities;
 
 namespace NowFound.Infrastructure.Data;
 
-/// <summary>files.db。Indexer が書き込み、Web は参照のみ行う。</summary>
+/// <summary>検索対象フォルダごとの DB（folder-{Id}.db）。Indexer が書き込み、Web は参照のみ行う。</summary>
 public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContext(options)
 {
     public DbSet<FileEntry> Files => Set<FileEntry>();
@@ -13,7 +13,7 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
 
     public DbSet<OwnerEntry> Owners => Set<OwnerEntry>();
 
-    public DbSet<IndexFolderState> IndexFolderStates => Set<IndexFolderState>();
+    public DbSet<IndexState> IndexStates => Set<IndexState>();
 
     /// <summary>
     /// 「OrderBy なしの Skip/Take」警告を files.db でだけ出さない。
@@ -31,7 +31,7 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
             e.ToTable("Directories");
             e.HasKey(x => x.Id);
             e.Property(x => x.Path).IsRequired();
-            e.HasIndex(x => new { x.SearchFolderId, x.Path }).IsUnique();
+            e.HasIndex(x => x.Path).IsUnique();
         });
 
         builder.Entity<OwnerEntry>(e =>
@@ -54,7 +54,6 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
             e.HasOne(x => x.Owner).WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Restrict);
 
             e.HasIndex(x => new { x.DirectoryId, x.Name }).IsUnique();
-            e.HasIndex(x => x.SearchFolderId);
             e.HasIndex(x => x.Extension);
             e.HasIndex(x => x.ModifiedAt);
 
@@ -63,9 +62,9 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
             e.HasIndex(x => x.Size);
         });
 
-        builder.Entity<IndexFolderState>(e =>
+        builder.Entity<IndexState>(e =>
         {
-            e.ToTable("IndexFolderStates");
+            e.ToTable("IndexState");
             e.HasKey(x => x.SearchFolderId);
             e.Property(x => x.SearchFolderId).ValueGeneratedNever();
             e.Property(x => x.SettingsHash).IsRequired();

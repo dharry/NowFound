@@ -16,7 +16,7 @@ public sealed class OperationLogFlowTests : IDisposable
 
         var admin = _factory.CreateBrowserLikeClient();
         await admin.LoginAsAdminAsync();
-        await admin.GetAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=needle-query", TestContext.Current.CancellationToken);
+        await admin.GetAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=needle-query", TestContext.Current.CancellationToken);
         await admin.PostFormAsync("/Users/Create", "/Users/Create",
             [new("Email", "user@example.com"), new("Password", "Passw0rd!"), new("RequirePasswordChange", "false")]);
 

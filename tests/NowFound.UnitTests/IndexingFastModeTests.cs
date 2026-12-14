@@ -95,7 +95,7 @@ public sealed class IndexingFastModeTests : IAsyncLifetime
         Write("a.txt");
         var before = DateTime.UtcNow;
         await SyncAsync();
-        var state = await _db.IndexFolderStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var state = await _db.IndexStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
 
         Assert.InRange(state.LastScanUtc, before, DateTime.UtcNow);
     }
@@ -260,35 +260,32 @@ public sealed class IndexingFastModeTests : IAsyncLifetime
     {
         Write("a.txt");
         await SyncAsync();
-        var first = await _db.IndexFolderStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var first = await _db.IndexStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
         Assert.NotEmpty(first.SettingsHash);
 
         await SyncAsync();
-        var afterFast = await _db.IndexFolderStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var afterFast = await _db.IndexStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
         Assert.Equal(first.LastFullScanUtc, afterFast.LastFullScanUtc);
         Assert.True(afterFast.LastScanUtc >= first.LastScanUtc);
 
         await Task.Delay(20, TestContext.Current.CancellationToken);
         await SyncAsync(full: true);
-        var afterFull = await _db.IndexFolderStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var afterFull = await _db.IndexStates.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
         Assert.True(afterFull.LastFullScanUtc > first.LastFullScanUtc);
     }
 
     [Fact]
-    public async Task SyncAll_RemovesStateOfDeletedFolders_AndReportsPerFolderMode()
+    public async Task SyncWithMode_ReportsWhetherTheScanWasFull()
     {
         Write("a.txt");
         var synchronizer = new IndexSynchronizer(_scanner);
-        var modes = new List<bool>();
+        var ct = TestContext.Current.CancellationToken;
 
-        await synchronizer.SyncAllAsync(_db, [Target()], false, (_, _, fullScan) => modes.Add(fullScan), TestContext.Current.CancellationToken);
-        await synchronizer.SyncAllAsync(_db, [Target()], false, (_, _, fullScan) => modes.Add(fullScan), TestContext.Current.CancellationToken);
-        await synchronizer.SyncAllAsync(_db, [Target()], true, (_, _, fullScan) => modes.Add(fullScan), TestContext.Current.CancellationToken);
+        var first = await synchronizer.SyncWithModeAsync(_db, Target(), full: false, ct);
+        var second = await synchronizer.SyncWithModeAsync(_db, Target(), full: false, ct);
+        var forced = await synchronizer.SyncWithModeAsync(_db, Target(), full: true, ct);
 
-        Assert.Equal([true, false, true], modes);   // 初回はフル、2 回目は高速、--full はフル
-
-        await synchronizer.SyncAllAsync(_db, [], ct: TestContext.Current.CancellationToken);
-        Assert.Empty(await _db.IndexFolderStates.ToListAsync(TestContext.Current.CancellationToken));
+        Assert.Equal([true, false, true], [first.FullScan, second.FullScan, forced.FullScan]);   // 初回はフル、2 回目は高速、--full はフル
     }
 
     [Fact]
@@ -298,7 +295,7 @@ public sealed class IndexingFastModeTests : IAsyncLifetime
 
         await new IndexSynchronizer(_scanner).SyncAsync(_db, missing, ct: TestContext.Current.CancellationToken);
 
-        Assert.Empty(await _db.IndexFolderStates.ToListAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(await _db.IndexStates.ToListAsync(TestContext.Current.CancellationToken));
     }
 
     private sealed class CountingScanner : FileScanner

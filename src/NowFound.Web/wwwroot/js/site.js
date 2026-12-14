@@ -206,6 +206,13 @@
 
   const isFolderLink = (element) => element?.closest('#folder-tree a, .scope a[data-clear-folder="true"], #search-results a[data-folder-id]');
 
+  // フォルダが未選択の間は検索欄が使えない（無効な項目は送信されない）。その間のフォルダのリンクは、
+  // サーバーが条件を引き継いで描画した href でそのまま移動する（保存した検索を、フォルダを選んで開き直す場合など）。
+  const controlsDisabled = () => Boolean(form?.querySelector('fieldset.searchbar-controls:disabled'));
+
+  // 「フォルダ一覧に戻る」「絞り込み解除」は、条件を持ち越さず、フォルダ一覧へ移動する（通常のリンク）。
+  const isClearLink = (link) => link.dataset.clearFolder === 'true';
+
   const updateFolderLinkHref = (link) => {
     if (link.dataset.clearFolder === 'true') {
       link.href = buildSearchUrl(null, null);
@@ -239,14 +246,14 @@
 
   document.addEventListener('pointerdown', (event) => {
     const link = isFolderLink(event.target);
-    if (link) {
+    if (link && !isClearLink(link) && !controlsDisabled()) {
       updateFolderLinkHref(link);
     }
   });
 
   document.addEventListener('click', (event) => {
     const link = isFolderLink(event.target);
-    if (link && form && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    if (link && !isClearLink(link) && !controlsDisabled() && form && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       applyFolderFilter(link);
     }

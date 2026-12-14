@@ -51,9 +51,11 @@ public static class SavedQueryRules
     /// <summary>問題があればエラー（キー＋引数）、なければ null（Normalize 後の値を渡す）。</summary>
     public static LocalizedMessage? Validate(SavedQuery query)
     {
-        if (query.Conditions.Count == 0 && query.FolderId is null)
+        // 検索は検索対象フォルダごとなので、フォルダの指定が必要（条件はなくてもよい）。
+        // フォルダなしで保存済みの検索は残るが、保存し直すときにフォルダを選ぶ。
+        if (query.FolderId is null)
         {
-            return new("Error.SavedSearch.NoConditions");
+            return new("Error.SavedSearch.FolderRequired");
         }
 
         if (query.Conditions.Count > SavedSearchLimits.MaxConditions)

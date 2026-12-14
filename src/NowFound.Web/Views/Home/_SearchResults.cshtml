@@ -35,6 +35,10 @@
     {
         <partial name="_FolderOverview" model="Model" />
     }
+    else if (result.NotIndexed)
+    {
+        <p class="notice" role="status" id="not-indexed">@L["Search.Results.NotIndexed"]</p>
+    }
     else
     {
         @if (result.IsTotalCapped)

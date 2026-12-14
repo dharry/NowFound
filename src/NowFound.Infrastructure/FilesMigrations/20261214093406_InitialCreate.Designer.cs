@@ -11,14 +11,14 @@ using NowFound.Infrastructure.Data;
 namespace NowFound.Infrastructure.FilesMigrations
 {
     [DbContext(typeof(FilesDbContext))]
-    [Migration("20261007180438_NormalizeFilesSchema")]
-    partial class NormalizeFilesSchema
+    [Migration("20261214093406_InitialCreate")]
+    partial class InitialCreate
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.12");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("NowFound.Domain.Entities.DirectoryEntry", b =>
                 {
@@ -30,12 +30,9 @@ namespace NowFound.Infrastructure.FilesMigrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<int>("SearchFolderId")
-                        .HasColumnType("INTEGER");
-
                     b.HasKey("Id");
 
-                    b.HasIndex("SearchFolderId", "Path")
+                    b.HasIndex("Path")
                         .IsUnique();
 
                     b.ToTable("Directories", (string)null);
@@ -70,13 +67,12 @@ namespace NowFound.Infrastructure.FilesMigrations
                     b.Property<int?>("OwnerId")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("SearchFolderId")
-                        .HasColumnType("INTEGER");
-
                     b.Property<long?>("Size")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
 
                     b.HasIndex("Extension");
 
@@ -84,7 +80,7 @@ namespace NowFound.Infrastructure.FilesMigrations
 
                     b.HasIndex("OwnerId");
 
-                    b.HasIndex("SearchFolderId");
+                    b.HasIndex("Size");
 
                     b.HasIndex("DirectoryId", "Name")
                         .IsUnique();
@@ -92,7 +88,7 @@ namespace NowFound.Infrastructure.FilesMigrations
                     b.ToTable("Files", (string)null);
                 });
 
-            modelBuilder.Entity("NowFound.Domain.Entities.IndexFolderState", b =>
+            modelBuilder.Entity("NowFound.Domain.Entities.IndexState", b =>
                 {
                     b.Property<int>("SearchFolderId")
                         .HasColumnType("INTEGER");
@@ -109,7 +105,7 @@ namespace NowFound.Infrastructure.FilesMigrations
 
                     b.HasKey("SearchFolderId");
 
-                    b.ToTable("IndexFolderStates", (string)null);
+                    b.ToTable("IndexState", (string)null);
                 });
 
             modelBuilder.Entity("NowFound.Domain.Entities.OwnerEntry", b =>

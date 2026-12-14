@@ -104,7 +104,7 @@ public sealed class AdminAndSearchTests : IDisposable
             [new("CurrentPassword", ""), new("NewPassword", ""), new("ConfirmPassword", "")]);
         Assert.Equal(HttpStatusCode.OK, password.StatusCode);
 
-        var search = await admin.GetAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=&Operator=And&FolderPath=", TestContext.Current.CancellationToken);
+        var search = await admin.GetAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=&Operator=And&FolderPath=", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, search.StatusCode);
 
         var logs = await admin.GetAsync("/Logs?From=&To=&Operation=&User=&Page=1", TestContext.Current.CancellationToken);
@@ -119,7 +119,7 @@ public sealed class AdminAndSearchTests : IDisposable
         await admin.PostFormAsync("/Folders/Save", "/Folders/Create",
             [new("Name", "Temp"), new("Path", Path.GetFullPath(Path.GetTempPath()))]);
 
-        var html = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc&Operator=Or", TestContext.Current.CancellationToken);
+        var html = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc&Operator=Or", TestContext.Current.CancellationToken);
         Assert.Contains("検索対象フォルダ", html);
         Assert.Contains("Temp", html);
         Assert.Contains("value=\"abc\"", html);
@@ -140,20 +140,20 @@ public sealed class AdminAndSearchTests : IDisposable
 
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
-            var files = scope.ServiceProvider.GetRequiredService<NowFound.Infrastructure.Data.FilesDbContext>();
+            await using var files = await _factory.OpenFolderDbAsync(1);
             var now = DateTime.UtcNow;
-            var directory = new NowFound.Domain.Entities.DirectoryEntry { SearchFolderId = 1, Path = root };
+            var directory = new NowFound.Domain.Entities.DirectoryEntry { Path = root };
             files.Directories.Add(directory);
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
             files.Files.AddRange(
                 new NowFound.Domain.Entities.FileEntry
                 {
-                    SearchFolderId = 1, DirectoryId = directory.Id, Name = "alpha.txt",
+                    DirectoryId = directory.Id, Name = "alpha.txt",
                     Extension = "txt", Size = 10, ModifiedAt = now, CreatedAt = now,
                 },
                 new NowFound.Domain.Entities.FileEntry
                 {
-                    SearchFolderId = 1, DirectoryId = directory.Id, Name = "beta.txt",
+                    DirectoryId = directory.Id, Name = "beta.txt",
                     Extension = "txt", Size = 20, ModifiedAt = now, CreatedAt = now,
                 });
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
@@ -183,8 +183,8 @@ public sealed class AdminAndSearchTests : IDisposable
 
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
-            var files = scope.ServiceProvider.GetRequiredService<NowFound.Infrastructure.Data.FilesDbContext>();
-            var directory = new NowFound.Domain.Entities.DirectoryEntry { SearchFolderId = 1, Path = root };
+            await using var files = await _factory.OpenFolderDbAsync(1);
+            var directory = new NowFound.Domain.Entities.DirectoryEntry { Path = root };
             files.Directories.Add(directory);
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
 
@@ -200,7 +200,7 @@ public sealed class AdminAndSearchTests : IDisposable
             ];
             files.Files.AddRange(entries.Select(e => new NowFound.Domain.Entities.FileEntry
             {
-                SearchFolderId = 1, DirectoryId = directory.Id, Name = e.Name, Extension = e.Extension,
+                DirectoryId = directory.Id, Name = e.Name, Extension = e.Extension,
                 IsDirectory = e.IsDirectory, Size = e.IsDirectory ? null : 1, ModifiedAt = now, CreatedAt = now,
             }));
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
@@ -235,9 +235,9 @@ public sealed class AdminAndSearchTests : IDisposable
         var admin = _factory.CreateBrowserLikeClient();
         await admin.LoginAsAdminAsync();
 
-        var simple = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
+        var simple = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc", TestContext.Current.CancellationToken);
         var detailed = await admin.GetStringAsync(
-            "/?Conditions[0].Field=FileName&Conditions[0].Text=abc&Conditions[1].Field=Extension&Conditions[1].Text=txt&Operator=Or", TestContext.Current.CancellationToken);
+            "/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=abc&Conditions[1].Field=Extension&Conditions[1].Text=txt&Operator=Or", TestContext.Current.CancellationToken);
 
         Assert.Contains("id=\"detail-panel\" hidden", simple);
         Assert.DoesNotContain("id=\"detail-panel\" hidden", detailed);
@@ -284,7 +284,7 @@ public sealed class AdminAndSearchTests : IDisposable
 
         // 2. 検索テキストが200文字を超える場合（201文字）
         var longText = new string('a', 201);
-        var responseLong = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=" + longText, TestContext.Current.CancellationToken);
+        var responseLong = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=" + longText, TestContext.Current.CancellationToken);
         Assert.Contains("キーワードは 200 文字までです。", responseLong);
 
         // 3. フォルダパスが1000文字を超える場合（1001文字）
@@ -300,7 +300,7 @@ public sealed class AdminAndSearchTests : IDisposable
         await admin.LoginAsAdminAsync();
 
         // 1. キーワード入力時: プライマリ検索欄のクリアボタンが表示（hidden属性なし）
-        var withKeyword = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=sample", TestContext.Current.CancellationToken);
+        var withKeyword = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=sample", TestContext.Current.CancellationToken);
         Assert.Contains("data-clear-text", withKeyword);
         Assert.Matches(@"<div[^>]*id=""primary-condition""[\s\S]*?<button\s+type=""button""\s+class=""clear-input""\s+data-clear-text[^>]*aria-label=""キーワードをクリア""[^>]*>\s*×\s*</button>", withKeyword);
         Assert.Matches(@"<div[^>]*id=""primary-condition""[\s\S]*?<button(?![^>]*hidden)[^>]*data-clear-text", withKeyword);

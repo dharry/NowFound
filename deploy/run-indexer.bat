@@ -8,12 +8,12 @@ if "%~1"=="/?" set HELP=1
 if defined HELP (
     echo Usage: run-indexer.bat [options]
     echo.
-    echo Runs NowFound.Indexer with --main-db and --files-db pointing at the data folder
-    echo next to this script ^(data\main.db, data\files.db^). Options are passed to the Indexer:
+    echo Runs NowFound.Indexer with --main-db and --files-dir pointing at the data folder
+    echo next to this script ^(data\main.db, data\files\folder-ID.db^). Options are passed to the Indexer:
     echo.
     dotnet "%~dp0indexer\NowFound.Indexer.dll" --help
     exit /b 0
 )
 
-dotnet "%~dp0indexer\NowFound.Indexer.dll" --main-db "%~dp0data\main.db" --files-db "%~dp0data\files.db" %*
+dotnet "%~dp0indexer\NowFound.Indexer.dll" --main-db "%~dp0data\main.db" --files-dir "%~dp0data\files" %*
 exit /b %errorlevel%

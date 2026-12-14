@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using NowFound.Application.Indexing;
 using NowFound.Indexer;
 using NowFound.Infrastructure.Data;
 using NowFound.Infrastructure.Indexing;
@@ -48,30 +49,6 @@ using var nlogFactory = new NLog.LogFactory { Configuration = nlogConfig };
 using var loggerFactory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Information).AddProvider(new NLogLoggerProvider(new NLogProviderOptions(), nlogFactory)));
 var logger = loggerFactory.CreateLogger("Indexer");
 
-// 同じ files.db に対する同時実行を防ぐ（毎時と毎日のタスクが重なった場合など）。後から起動した方は何もせずに終了する。
-IndexerLock? indexerLock;
-try
-{
-    indexerLock = IndexerLock.TryAcquire(options.FilesDb);
-}
-catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-{
-    logger.LogError(ex, "Could not create the lock file next to files.db");
-    Console.Error.WriteLine($"Error: could not create the lock file next to files.db: {ex.Message}");
-    nlogFactory.Shutdown();
-    return 3;
-}
-
-if (indexerLock is null)
-{
-    logger.LogWarning("Another indexer is already running for {FilesDb}; exiting without changes.", options.FilesDb);
-    Console.Error.WriteLine($"Another {programName} is already running for this files.db ({IndexerLock.LockFilePathFor(options.FilesDb)}). Exiting.");
-    nlogFactory.Shutdown();
-    return 4;
-}
-
-using var heldLock = indexerLock;
-
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
@@ -79,78 +56,64 @@ Console.CancelKeyPress += (_, e) =>
     cts.Cancel();
 };
 
-var interceptor = new SqlitePragmaInterceptor();
 await using var mainDb = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
     .UseSqlite($"Data Source={options.MainDb};Mode=ReadOnly")
-    .Options);
-await using var filesDb = new FilesDbContext(new DbContextOptionsBuilder<FilesDbContext>()
-    .UseSqlite($"Data Source={options.FilesDb}")
-    .AddInterceptors(interceptor)
     .Options);
 
 try
 {
-    // フル再作成は最新のスキーマで作り直した DB に置き換えるため、既存の files.db へは適用しない（新規のときだけ作る）。
-    // 差分実行は既存の files.db に未適用のマイグレーションを適用する（Web は既存の files.db には適用しない）。
-    if (options.Full)
-    {
-        await FilesDbSchema.CreateIfNewAsync(filesDb, cts.Token);
-    }
-    else
-    {
-        await filesDb.Database.MigrateAsync(cts.Token);
-    }
     var targets = await IndexSynchronizer.LoadTargetsAsync(mainDb, cts.Token);
+    var onlyFolders = options.Folders ?? [];
+    var unknown = IndexRunner.FindUnknownFolders(targets, onlyFolders);
+    if (unknown.Count > 0)
+    {
+        Console.Error.WriteLine($"No such search folder ID in main.db: {string.Join(", ", unknown)}");
+        return 1;
+    }
+
+    var selectedCount = onlyFolders.Count == 0 ? targets.Count : onlyFolders.Count;
     logger.LogInformation("Indexer started ({Mode}, parallel {Parallelism})", options.Full ? "full" : "fast", options.Parallelism);
-    Console.WriteLine($"Target folders: {targets.Count} ({(options.Full ? "full mode" : "fast mode")}, parallel {options.Parallelism})");
+    Console.WriteLine($"Target folders: {selectedCount} ({(options.Full ? "full mode" : "fast mode")}, parallel {options.Parallelism})");
 
     var scanner = new FileScanner(loggerFactory.CreateLogger<FileScanner>(), options.Parallelism);
-    if (options.Full)
+    var runner = new IndexRunner(new FilesDbFactory(options.FilesDir), scanner, loggerFactory);
+    var result = await runner.RunAsync(
+        targets,
+        onlyFolders,
+        options.Full,
+        folder => Console.WriteLine(Describe(folder)),
+        cts.Token);
+
+    foreach (var id in result.RemovedDatabases)
     {
-        // フル走査は新しい DB に作り直し、完成した中身を files.db に書き写す（Web は書き写しの完了まで以前の内容で検索できる）。
-        var rebuild = await new IndexRebuilder(scanner, logger: loggerFactory.CreateLogger<IndexRebuilder>()).RebuildAsync(
-            options.FilesDb,
-            targets,
-            (target, folder) => Console.WriteLine(
-                folder.RootMissing
-                    ? $"  [rebuild] {target.Path}: not found; existing entries kept"
-                    : $"  [rebuild] {target.Path}: {folder.Entries} entries"
-                        + (folder.ReadErrors > 0 ? $" ({folder.ReadErrors} read errors; existing entries kept there)" : string.Empty)),
-            cts.Token);
-        Console.WriteLine($"Done (full rebuild): {rebuild.Entries} entries / kept {rebuild.PreservedEntries} existing entries");
-        logger.LogInformation(
-            "Done (full rebuild): {Entries} entries / kept {Preserved} existing entries", rebuild.Entries, rebuild.PreservedEntries);
-    }
-    else
-    {
-        var result = await new IndexSynchronizer(scanner).SyncAllAsync(
-            filesDb,
-            targets,
-            full: false,
-            (target, folderResult, fullScan) => Console.WriteLine(
-                $"  [{(fullScan ? "full" : "fast")}] {target.Path}: added {folderResult.Added} / updated {folderResult.Updated} / "
-                + $"removed {folderResult.Removed} / unchanged {folderResult.Unchanged} / skipped {folderResult.SkippedDirectories} directories"),
-            cts.Token);
-        Console.WriteLine($"Done: added {result.Added} / updated {result.Updated} / removed {result.Removed} / unchanged {result.Unchanged}");
-        logger.LogInformation(
-            "Done: added {Added} / updated {Updated} / removed {Removed} / unchanged {Unchanged}",
-            result.Added, result.Updated, result.Removed, result.Unchanged);
+        Console.WriteLine($"  [removed] folder-{id}.db (search folder {id} no longer exists)");
     }
 
-    // 検索用の統計情報の更新と WAL の切り詰め。失敗しても収集結果は保存済みなので、警告にとどめて正常終了する。
-    // フル再構築では統計情報も書き写し済みなので、WAL の切り詰めだけを行う。
-    try
+    // 差分更新したフォルダと、作り直したフォルダ（フル走査、または DB がまだなかったもの）を、それぞれまとめる。
+    var synced = result.Folders.Where(f => f.Sync is not null).Select(f => f.Sync!).Aggregate(SyncResult.Empty, (a, b) => a + b);
+    var rebuilt = result.Folders.Where(f => f.Rebuild is not null).Select(f => f.Rebuild!).ToList();
+    if (result.Folders.Any(f => f.Sync is not null))
     {
-        var maintenance = await FilesDbMaintenance.RunAsync(filesDb, analyze: !options.Full, cts.Token);
-        if (!maintenance.CheckpointCompleted)
-        {
-            logger.LogInformation("The WAL file could not be fully truncated because files.db was being read; it will be applied later.");
-        }
+        Console.WriteLine($"Done: added {synced.Added} / updated {synced.Updated} / removed {synced.Removed} / unchanged {synced.Unchanged}");
+        logger.LogInformation(
+            "Done: added {Added} / updated {Updated} / removed {Removed} / unchanged {Unchanged}",
+            synced.Added, synced.Updated, synced.Removed, synced.Unchanged);
     }
-    catch (Exception ex) when (ex is not OperationCanceledException)
+
+    if (rebuilt.Count > 0)
     {
-        logger.LogWarning(ex, "Maintenance of files.db (ANALYZE / WAL checkpoint) failed");
-        Console.Error.WriteLine($"Warning: maintenance of files.db failed: {ex.Message}");
+        var entries = rebuilt.Sum(r => r.Entries);
+        var preserved = rebuilt.Sum(r => r.PreservedEntries);
+        Console.WriteLine($"Done (rebuilt): {entries} entries / kept {preserved} existing entries");
+        logger.LogInformation("Done (rebuilt): {Entries} entries / kept {Preserved} existing entries", entries, preserved);
+    }
+
+    if (result.AnySkipped)
+    {
+        var skipped = result.Folders.Where(f => f.Status == FolderRunStatus.SkippedLocked).Select(f => f.Target.SearchFolderId);
+        Console.Error.WriteLine(
+            $"Skipped search folder(s) {string.Join(", ", skipped)}: another {programName} is processing the same folder DB. Exiting with code 4.");
+        return 4;
     }
 
     return 0;
@@ -171,4 +134,24 @@ finally
 {
     // バッファを書き出してログファイルを閉じる。
     nlogFactory.Shutdown();
+}
+
+static string Describe(FolderRunResult folder)
+{
+    var path = folder.Target.Path;
+    switch (folder.Status)
+    {
+        case FolderRunStatus.SkippedLocked:
+            return $"  [skipped] {path}: another Indexer is processing this folder's DB";
+        case FolderRunStatus.Rebuilt:
+            var rebuild = folder.Rebuild!;
+            return rebuild.RootMissing
+                ? $"  [rebuild] {path}: not found; existing entries kept"
+                : $"  [rebuild] {path}: {rebuild.Entries} entries"
+                    + (rebuild.ReadErrors > 0 ? $" ({rebuild.ReadErrors} read errors; existing entries kept there)" : string.Empty);
+        default:
+            var sync = folder.Sync!;
+            return $"  [{(folder.FullScan ? "full" : "fast")}] {path}: added {sync.Added} / updated {sync.Updated} / "
+                + $"removed {sync.Removed} / unchanged {sync.Unchanged} / skipped {sync.SkippedDirectories} directories";
+    }
 }

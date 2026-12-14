@@ -114,12 +114,13 @@ public enum SearchSortKey
     Created,
 }
 
+/// <param name="FolderId">検索する検索対象フォルダ。フォルダごとに DB が別なので、検索は必ず 1 つのフォルダを指定する。</param>
 public sealed record SearchRequest(
     string UserId,
     bool IsAdmin,
     IReadOnlyList<SearchCondition> Conditions,
     SearchOperator Operator,
-    int? FolderId,
+    int FolderId,
     string? FolderPath,
     int Page,
     SearchSortKey SortKey = SearchSortKey.Path,
@@ -173,6 +174,7 @@ public static class SearchLimits
 /// 全ヒットの結合・並べ替えを避けるため。
 /// </param>
 /// <param name="Elapsed">検索（件数の集計と該当ページの取得）にかかった時間。検索を実行していないときは null。</param>
+/// <param name="NotIndexed">検索対象フォルダの DB がまだない（Indexer が収集していない）ため、検索できなかった。</param>
 public sealed record SearchPage(
     IReadOnlyList<SearchResultItem> Items,
     int Page,
@@ -180,7 +182,8 @@ public sealed record SearchPage(
     int TotalCount,
     bool IsTotalCapped = false,
     bool IsUnsorted = false,
-    TimeSpan? Elapsed = null)
+    TimeSpan? Elapsed = null,
+    bool NotIndexed = false)
 {
     public int TotalPages => PageSize <= 0 ? 0 : (int)Math.Ceiling(TotalCount / (double)PageSize);
 }

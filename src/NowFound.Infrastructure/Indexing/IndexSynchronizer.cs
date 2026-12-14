@@ -11,7 +11,7 @@ using NowFound.Infrastructure.Data;
 namespace NowFound.Infrastructure.Indexing;
 
 /// <summary>
-/// main.db の定義に基づいて走査し、files.db を差分更新する。
+/// main.db の定義に基づいて検索対象フォルダを走査し、そのフォルダの DB（folder-{Id}.db）を差分更新する。
 /// 既定は高速モード（前回と更新日時が同じディレクトリは読み直さず、オーナーは変更分だけ取得）。
 /// フルモードは全件を走査し、オーナーの変更も検出する。
 /// </summary>
@@ -38,43 +38,17 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
                 f.ExcludePatterns.Select(p => p.Pattern).ToList()))
             .ToListAsync(ct);
 
-    /// <param name="full">true なら全フォルダをフル走査する。</param>
-    /// <param name="onFolderCompleted">フォルダごとの完了通知（対象, 結果, フル走査だったか）。</param>
-    public async Task<SyncResult> SyncAllAsync(
-        FilesDbContext filesDb,
-        IReadOnlyList<IndexTarget> targets,
-        bool full = false,
-        Action<IndexTarget, SyncResult, bool>? onFolderCompleted = null,
-        CancellationToken ct = default)
-    {
-        var result = SyncResult.Empty;
-
-        // 定義から外れた（削除された）フォルダの情報を除去する。ファイルを先に消してからフォルダを消す。
-        var activeIds = targets.Select(t => t.SearchFolderId).ToList();
-        var removedFolders = await filesDb.Files
-            .Where(f => !activeIds.Contains(f.SearchFolderId))
-            .ExecuteDeleteAsync(ct);
-        await filesDb.Directories
-            .Where(d => !activeIds.Contains(d.SearchFolderId))
-            .ExecuteDeleteAsync(ct);
-        await filesDb.IndexFolderStates
-            .Where(s => !activeIds.Contains(s.SearchFolderId))
-            .ExecuteDeleteAsync(ct);
-        result += new SyncResult(0, 0, removedFolders, 0);
-
-        foreach (var target in targets)
-        {
-            var (folderResult, fullScan) = await SyncCoreAsync(filesDb, target, full, ct);
-            onFolderCompleted?.Invoke(target, folderResult, fullScan);
-            result += folderResult;
-        }
-
-        return result;
-    }
-
+    /// <summary>フォルダの DB を差分更新する。</summary>
+    /// <param name="filesDb">このフォルダの DB（<see cref="IndexTarget.SearchFolderId"/> に対応するもの）。</param>
+    /// <param name="full">true なら全体をフル走査する。</param>
     public async Task<SyncResult> SyncAsync(
         FilesDbContext filesDb, IndexTarget target, bool full = false, CancellationToken ct = default) =>
-        (await SyncCoreAsync(filesDb, target, full, ct)).Result;
+        (await SyncWithModeAsync(filesDb, target, full, ct)).Result;
+
+    /// <summary>差分更新し、結果と、実際にフル走査したか（初回・設定変更でもフル走査になる）を返す。</summary>
+    public Task<(SyncResult Result, bool FullScan)> SyncWithModeAsync(
+        FilesDbContext filesDb, IndexTarget target, bool full, CancellationToken ct = default) =>
+        SyncCoreAsync(filesDb, target, full, ct);
 
     private async Task<(SyncResult Result, bool FullScan)> SyncCoreAsync(
         FilesDbContext filesDb, IndexTarget target, bool full, CancellationToken ct)
@@ -84,19 +58,18 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         // ルートが存在しない場合（ドライブ未接続など）は、誤って全削除しないよう何もしない。
         if (!Directory.Exists(target.Path))
         {
-            var existingCount = await filesDb.Files.CountAsync(f => f.SearchFolderId == folderId, ct);
+            var existingCount = await filesDb.Files.CountAsync(ct);
             return (new SyncResult(0, 0, 0, existingCount), full);
         }
 
         // フォルダパスとオーナー名は別表に 1 回だけ保存している。
         var directoryIds = await filesDb.Directories.AsNoTracking()
-            .Where(d => d.SearchFolderId == folderId)
             .ToDictionaryAsync(d => d.Path, d => d.Id, StringComparer.Ordinal, ct);
         var owners = await OwnerCache.LoadAsync(filesDb, ct);
 
         // 前回と収集設定が変わった場合（除外パターンの変更など）は、枝刈りすると古い結果が残るためフル走査にする。
         var settingsHash = ComputeSettingsHash(target);
-        var state = await filesDb.IndexFolderStates.AsNoTracking()
+        var state = await filesDb.IndexStates.AsNoTracking()
             .SingleOrDefaultAsync(s => s.SearchFolderId == folderId, ct);
         var fullScan = full || state is null || state.SettingsHash != settingsHash;
 
@@ -105,7 +78,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         // 【メモリ最適化】全ファイルではなく、ディレクトリ（IsDirectory == true）のみをロードして枝刈りキャッシュを構築
         var cache = fullScan
             ? null
-            : await LoadDirectoryScanCacheAsync(filesDb, folderId, directoryIds, state!.LastScanUtc - _racyWindow, ct);
+            : await LoadDirectoryScanCacheAsync(filesDb, directoryIds, state!.LastScanUtc - _racyWindow, ct);
 
         int added = 0, updated = 0, unchanged = 0, removed = 0;
         var failedPaths = new HashSet<string>(StringComparer.Ordinal);
@@ -121,7 +94,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
             {
                 if (!directoryIds.TryGetValue(path, out var id))
                 {
-                    id = await session.InsertDirectoryAsync(folderId, path, ct);
+                    id = await session.InsertDirectoryAsync(path, ct);
                     directoryIds[path] = id;
                 }
 
@@ -223,7 +196,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
                 if (currentFolderFiles is null || !currentFolderFiles.Remove(scanned.Name, out var old))
                 {
                     var entry = WithOwner(scanned);
-                    await session.InsertFileAsync(folderId, currentDirId, entry, await OwnerIdAsync(entry.Owner), ct);
+                    await session.InsertFileAsync(currentDirId, entry, await OwnerIdAsync(entry.Owner), ct);
                     added++;
                     continue;
                 }
@@ -274,7 +247,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         var emptyVisitedDirIds = visitedDirectoryIds.Except(folderOpenedDirectoryIds).ToList();
         if (emptyVisitedDirIds.Count > 0)
         {
-            var cleanedEmptyFiles = await DeleteFilesByDirectoryIdsAsync(filesDb, folderId, emptyVisitedDirIds, ct);
+            var cleanedEmptyFiles = await DeleteFilesByDirectoryIdsAsync(filesDb, emptyVisitedDirIds, ct);
             removed += cleanedEmptyFiles;
         }
 
@@ -282,7 +255,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         var deletedDirIds = directoryIds.Values.Except(visitedDirectoryIds).ToList();
         if (deletedDirIds.Count > 0)
         {
-            var orphanedFileCount = await DeleteOrphanedDirectoriesAsync(filesDb, folderId, deletedDirIds, ct);
+            var orphanedFileCount = await DeleteOrphanedDirectoriesAsync(filesDb, deletedDirIds, ct);
             removed += orphanedFileCount;
         }
 
@@ -290,7 +263,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
         {
             // ファイルが 1 件もなくなったフォルダの行を消す（ファイルを先に消してから）。
             await filesDb.Directories
-                .Where(d => d.SearchFolderId == folderId && !filesDb.Files.Any(f => f.DirectoryId == d.Id))
+                .Where(d => !filesDb.Files.Any(f => f.DirectoryId == d.Id))
                 .ExecuteDeleteAsync(ct);
         }
 
@@ -310,13 +283,13 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
     }
 
     private static async Task<DirectoryScanCache> LoadDirectoryScanCacheAsync(
-        FilesDbContext db, int folderId, Dictionary<string, int> directoryIds, DateTime trustedBeforeUtc, CancellationToken ct)
+        FilesDbContext db, Dictionary<string, int> directoryIds, DateTime trustedBeforeUtc, CancellationToken ct)
     {
         var pathById = directoryIds.ToDictionary(kv => kv.Value, kv => kv.Key);
 
         // ディレクトリ（IsDirectory == true）のみを読み込み、メモリ消費を数MBに抑制する
         var dirRows = await db.Files.AsNoTracking()
-            .Where(f => f.SearchFolderId == folderId && f.IsDirectory)
+            .Where(f => f.IsDirectory)
             .Select(f => new { f.DirectoryId, f.Name, f.ModifiedAt })
             .ToListAsync(ct);
 
@@ -351,19 +324,19 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
 
     /// <param name="scanStartedAt">LastScanUtc には終了時刻ではなく「開始時刻」を記録する（racy window の基準になるため）。</param>
     private static async Task SaveStateAsync(
-        FilesDbContext db, int folderId, string hash, bool fullScan, IndexFolderState? previous, DateTime scanStartedAt, CancellationToken ct)
+        FilesDbContext db, int folderId, string hash, bool fullScan, IndexState? previous, DateTime scanStartedAt, CancellationToken ct)
     {
         var now = scanStartedAt;
         var lastFull = fullScan ? now : previous?.LastFullScanUtc ?? now;
 
-        var updatedRows = await db.IndexFolderStates.Where(s => s.SearchFolderId == folderId)
+        var updatedRows = await db.IndexStates.Where(s => s.SearchFolderId == folderId)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(s => s.SettingsHash, hash)
                 .SetProperty(s => s.LastScanUtc, now)
                 .SetProperty(s => s.LastFullScanUtc, lastFull), ct);
         if (updatedRows == 0)
         {
-            db.IndexFolderStates.Add(new IndexFolderState
+            db.IndexStates.Add(new IndexState
             {
                 SearchFolderId = folderId, SettingsHash = hash, LastScanUtc = now, LastFullScanUtc = lastFull,
             });
@@ -373,7 +346,7 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
     }
 
     private static async Task<int> DeleteFilesByDirectoryIdsAsync(
-        FilesDbContext db, int folderId, List<int> dirIds, CancellationToken ct)
+        FilesDbContext db, List<int> dirIds, CancellationToken ct)
     {
         if (dirIds.Count == 0)
         {
@@ -418,9 +391,7 @@ DELETE FROM TempEmptyDirIds;";
             cmd.Transaction = sqliteTx;
             cmd.CommandText = @"
 DELETE FROM Files
-WHERE SearchFolderId = $folderId
-  AND DirectoryId IN (SELECT Id FROM TempEmptyDirIds);";
-            cmd.Parameters.AddWithValue("$folderId", folderId);
+WHERE DirectoryId IN (SELECT Id FROM TempEmptyDirIds);";
             deletedCount = await cmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -436,7 +407,7 @@ WHERE SearchFolderId = $folderId
     }
 
     private static async Task<int> DeleteOrphanedDirectoriesAsync(
-        FilesDbContext db, int folderId, List<int> deletedDirIds, CancellationToken ct)
+        FilesDbContext db, List<int> deletedDirIds, CancellationToken ct)
     {
         if (deletedDirIds.Count == 0)
         {
@@ -484,9 +455,7 @@ DELETE FROM TempDeletedDirIds;";
             cmd.Transaction = sqliteTx;
             cmd.CommandText = @"
 DELETE FROM Files
-WHERE SearchFolderId = $folderId
-  AND DirectoryId IN (SELECT Id FROM TempDeletedDirIds);";
-            cmd.Parameters.AddWithValue("$folderId", folderId);
+WHERE DirectoryId IN (SELECT Id FROM TempDeletedDirIds);";
             deletedFileCount = await cmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -496,9 +465,7 @@ WHERE SearchFolderId = $folderId
             cmd.Transaction = sqliteTx;
             cmd.CommandText = @"
 DELETE FROM Directories
-WHERE SearchFolderId = $folderId
-  AND Id IN (SELECT Id FROM TempDeletedDirIds);";
-            cmd.Parameters.AddWithValue("$folderId", folderId);
+WHERE Id IN (SELECT Id FROM TempDeletedDirIds);";
             await cmd.ExecuteNonQueryAsync(ct);
         }
 

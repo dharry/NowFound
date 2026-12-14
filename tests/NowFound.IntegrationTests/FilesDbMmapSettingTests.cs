@@ -7,7 +7,7 @@ using NowFound.Infrastructure.Data;
 
 namespace NowFound.IntegrationTests;
 
-/// <summary>Web が files.db を読むときの mmap_size（Database:FilesDbMmapSizeMB）。</summary>
+/// <summary>Web が検索対象フォルダごとの DB を読むときの mmap_size（Database:FilesDbMmapSizeMB）。</summary>
 public sealed class FilesDbMmapSettingTests : IDisposable
 {
     private readonly WebAppFactory _factory = new();
@@ -16,8 +16,10 @@ public sealed class FilesDbMmapSettingTests : IDisposable
 
     private static async Task<long> FilesDbMmapSizeAsync(WebApplicationFactory<Program> factory)
     {
-        using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
+        // DB は検索対象フォルダごと。Indexer が作った DB を、Web のファクトリ（設定を反映したもの）で読み取り用に開く。
+        var files = factory.Services.GetRequiredService<IFilesDbFactory>();
+        await (await files.OpenForWriteAsync(1, TestContext.Current.CancellationToken)).DisposeAsync();
+        using var db = files.OpenForRead(1)!;
         return (await db.Database.SqlQueryRaw<long>("PRAGMA mmap_size").ToListAsync(TestContext.Current.CancellationToken)).Single();
     }
 

@@ -13,7 +13,8 @@ public class IndexerOptionsTests
         var options = Parse();
 
         Assert.Equal("main.db", options.MainDb);
-        Assert.Equal("files.db", options.FilesDb);
+        Assert.Equal("files", options.FilesDir);
+        Assert.Empty(options.Folders!);
         Assert.False(options.Full);
         Assert.False(options.ShowHelp);
         Assert.Empty(options.Errors);
@@ -84,27 +85,69 @@ public class IndexerOptionsTests
     [Fact]
     public void Options_AreParsed_InAnyOrderAndCase()
     {
-        var options = Parse("--FULL", "--files-db", @"D:\data\files.db", "--Main-Db", @"D:\data\main.db");
+        var options = Parse("--FULL", "--files-dir", @"D:\data\files", "--Main-Db", @"D:\data\main.db");
 
         Assert.Equal(@"D:\data\main.db", options.MainDb);
-        Assert.Equal(@"D:\data\files.db", options.FilesDb);
+        Assert.Equal(@"D:\data\files", options.FilesDir);
         Assert.True(options.Full);
         Assert.Empty(options.Errors);
     }
 
     [Fact]
+    public void Folder_CanBeRepeated_AndDuplicatesAreIgnored()
+    {
+        var options = Parse("--folder", "3", "--folder=1", "--FOLDER", "3");
+
+        Assert.Empty(options.Errors);
+        Assert.Equal([3, 1], options.Folders);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("1.5")]
+    [InlineData("99999999999")]
+    public void Folder_InvalidId_IsError(string value)
+    {
+        var options = Parse("--folder", value);
+
+        var error = Assert.Single(options.Errors);
+        Assert.Contains("--folder", error);
+        Assert.Empty(options.Folders!);
+    }
+
+    [Fact]
+    public void Folder_MissingValue_IsError()
+    {
+        var options = Parse("--folder", "--full");
+
+        Assert.Contains(options.Errors, e => e.Contains("--folder requires a value"));
+        Assert.True(options.Full);
+    }
+
+    [Fact]
+    public void RemovedFilesDbOption_IsRejectedAsUnknown()
+    {
+        // 共有の files.db はなくなった（検索対象フォルダごとの DB）。古い起動スクリプトは、黙って無視せず分かるようにエラーにする。
+        var options = Parse("--files-db", "files.db");
+
+        Assert.Contains(options.Errors, e => e.Contains("Unknown argument") && e.Contains("--files-db"));
+    }
+
+    [Fact]
     public void EqualsSyntax_IsAccepted()
     {
-        var options = Parse(@"--main-db=D:\a b\main.db", "--files-db=files.db");
+        var options = Parse(@"--main-db=D:\a b\main.db", "--files-dir=files-x");
 
         Assert.Equal(@"D:\a b\main.db", options.MainDb);
-        Assert.Equal("files.db", options.FilesDb);
+        Assert.Equal("files-x", options.FilesDir);
         Assert.Empty(options.Errors);
     }
 
     [Theory]
     [InlineData("--main-db")]                          // 値なし（末尾）
-    [InlineData("--files-db", "--full")]               // 値の位置に別のオプション
+    [InlineData("--files-dir", "--full")]               // 値の位置に別のオプション
     [InlineData("--main-db", "--help2")]
     [InlineData("--main-db=")]                         // = の後が空
     public void MissingValue_IsReported(params string[] args)
@@ -142,14 +185,14 @@ public class IndexerOptionsTests
     {
         var usage = IndexerOptions.Usage("NowFound.Indexer");
 
-        foreach (var token in new[] { "--main-db", "--files-db", "--full", "-h, --help" })
+        foreach (var token in new[] { "--main-db", "--files-dir", "--folder", "--full", "-h, --help" })
         {
             Assert.Contains(token, usage);
         }
 
         Assert.Contains("NowFound.Indexer [options]", usage);
         Assert.Contains("Default: main.db", usage);
-        Assert.Contains("Default: files.db", usage);
+        Assert.Contains("Default: files (current directory)", usage);
         Assert.Contains("fast mode", usage);
         Assert.Contains("--full", usage);
         Assert.Contains("Exit codes", usage);
@@ -168,7 +211,7 @@ public class IndexerOptionsTests
         Assert.NotEmpty(documented);
         foreach (var option in documented)
         {
-            var args = option is "--full" or "--help" ? new[] { option } : [option, "x"];
+            var args = option is "--full" or "--help" ? new[] { option } : [option, "1"];
             Assert.DoesNotContain(IndexerOptions.Parse(args).Errors, e => e.Contains("Unknown argument"));
         }
     }
@@ -202,7 +245,8 @@ public class IndexerOptionsTests
         if (expectedExitCode == 0)
         {
             Assert.Contains("--main-db", stdout);
-            Assert.Contains("--files-db", stdout);
+            Assert.Contains("--files-dir", stdout);
+            Assert.Contains("--folder", stdout);
             Assert.Contains("--full", stdout);
             Assert.Empty(stderr);
         }

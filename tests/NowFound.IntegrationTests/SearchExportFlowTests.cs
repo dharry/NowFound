@@ -27,14 +27,14 @@ public sealed class SearchExportFlowTests : IDisposable
         await admin.PostFormAsync("/Settings", "/Settings", [new("PageSize", "1")]);
 
         await using var scope = _factory.Services.CreateAsyncScope();
-        var files = scope.ServiceProvider.GetRequiredService<FilesDbContext>();
-        var directory = new DirectoryEntry { SearchFolderId = 1, Path = Root };
+        await using var files = await _factory.OpenFolderDbAsync(1);
+        var directory = new DirectoryEntry { Path = Root };
         files.Directories.Add(directory);
         await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         var now = DateTime.UtcNow;
         files.Files.AddRange(Enumerable.Range(1, fileCount).Select(i => new FileEntry
         {
-            SearchFolderId = 1, DirectoryId = directory.Id, Name = i == 1 ? "=report,1.dat" : $"f{i}.dat", Extension = "dat", Size = i, ModifiedAt = now, CreatedAt = now,
+            DirectoryId = directory.Id, Name = i == 1 ? "=report,1.dat" : $"f{i}.dat", Extension = "dat", Size = i, ModifiedAt = now, CreatedAt = now,
         }));
         await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         return admin;
@@ -136,7 +136,7 @@ public sealed class SearchExportFlowTests : IDisposable
         Assert.NotEqual(HttpStatusCode.OK, denied.StatusCode);
 
         await SaveExportSettingsAsync(admin, allowAll: true, maxRows: "1000");
-        var allowed = await user.GetAsync("/Home/Export?format=Csv", TestContext.Current.CancellationToken);
+        var allowed = await user.GetAsync("/Home/Export?FolderId=1&format=Csv", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
     }
 

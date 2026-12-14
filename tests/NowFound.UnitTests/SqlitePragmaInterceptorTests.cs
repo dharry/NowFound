@@ -58,14 +58,16 @@ public class SqlitePragmaInterceptorTests
     }
 
     [Fact]
-    public async Task AddInfrastructure_UsesMmapOnlyForFilesDb()
+    public async Task AddInfrastructure_UsesMmapOnlyForTheFolderDatabases()
     {
         await using var host = await TestHost.CreateAsync(seed: false);
         using var scope = host.Services.CreateScope();
 
-        Assert.Equal(
-            NowFound.Infrastructure.DependencyInjection.DefaultFilesDbMmapSizeBytes,
-            await MmapSizeAsync(scope.ServiceProvider.GetRequiredService<FilesDbContext>()));
+        await using (var folderDb = await host.FilesFactory.OpenForWriteAsync(1, TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(NowFound.Infrastructure.DependencyInjection.DefaultFilesDbMmapSizeBytes, await MmapSizeAsync(folderDb));
+        }
+
         Assert.Equal(0, await MmapSizeAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>()));
         Assert.Equal(0, await MmapSizeAsync(scope.ServiceProvider.GetRequiredService<OperationLogDbContext>()));
     }

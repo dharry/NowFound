@@ -142,18 +142,6 @@ public sealed class IndexingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAll_RemovesEntriesOfDeletedFolders()
-    {
-        Write("a.txt");
-        await Synchronizer().SyncAllAsync(_db, [Target()], ct: TestContext.Current.CancellationToken);
-
-        var result = await Synchronizer().SyncAllAsync(_db, [], ct: TestContext.Current.CancellationToken);
-
-        Assert.Equal(1, result.Removed);
-        Assert.Equal(0, await _db.Files.CountAsync(TestContext.Current.CancellationToken));
-    }
-
-    [Fact]
     public async Task Fts_FindsPartialNameAndStaysInSyncOnUpdateDelete()
     {
         var a = Write("quarterly-report.txt", "1");
@@ -231,7 +219,7 @@ public sealed class IndexingTests : IAsyncLifetime
         await normalSync.SyncAsync(_db, Target(), ct: TestContext.Current.CancellationToken);
 
         Assert.Equal(2, await _db.Files.CountAsync(TestContext.Current.CancellationToken));
-        var stateBefore = await _db.IndexFolderStates.SingleAsync(s => s.SearchFolderId == 1, TestContext.Current.CancellationToken);
+        var stateBefore = await _db.IndexStates.SingleAsync(s => s.SearchFolderId == 1, TestContext.Current.CancellationToken);
         var lastScanBefore = stateBefore.LastScanUtc;
 
         // 次回走査で locked.txt の読み取り時に例外が発生
@@ -245,7 +233,7 @@ public sealed class IndexingTests : IAsyncLifetime
         Assert.Contains("locked.txt", files);
 
         // エラー発生時は LastScanUtc が更新されず、再試行のために維持される
-        var stateAfter = await _db.IndexFolderStates.SingleAsync(s => s.SearchFolderId == 1, TestContext.Current.CancellationToken);
+        var stateAfter = await _db.IndexStates.SingleAsync(s => s.SearchFolderId == 1, TestContext.Current.CancellationToken);
         Assert.Equal(lastScanBefore, stateAfter.LastScanUtc);
     }
 

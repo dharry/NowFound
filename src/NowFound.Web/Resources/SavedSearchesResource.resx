@@ -51,8 +51,8 @@
   <data name="SavedSearches.Edit.Folder" xml:space="preserve">
     <value>対象フォルダ</value>
   </data>
-  <data name="SavedSearches.Edit.FolderAll" xml:space="preserve">
-    <value>指定しない（すべて）</value>
+  <data name="SavedSearches.Edit.FolderChoose" xml:space="preserve">
+    <value>フォルダを選択してください</value>
   </data>
   <data name="SavedSearches.Edit.FolderUnavailable" xml:space="preserve">
     <value>（利用できないフォルダ: {0}）</value>

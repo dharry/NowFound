@@ -7,17 +7,17 @@ using NowFound.Infrastructure.Data;
 
 namespace NowFound.Infrastructure.Indexing;
 
-/// <summary>files.db に保存済みのエントリ 1 件（フォルダ単位の突き合わせ用）。</summary>
+/// <summary>フォルダの DB に保存済みのエントリ 1 件（フォルダ単位の突き合わせ用）。</summary>
 public sealed record StoredFile(
     long Id, string Name, bool IsDirectory, long? Size, int? OwnerId, DateTime ModifiedAt, DateTime CreatedAt);
 
 /// <summary>
-/// 走査中の files.db への書き込みをまとめて行うセッション。
+/// 走査中のフォルダの DB への書き込みをまとめて行うセッション。
 /// プリペアド SQL を使い回し、1 つのトランザクションで書き続けて <c>commitInterval</c> 件ごとにコミットする。
 /// 新しいフォルダ 1 件ごとのコミットや、フォルダごとの EF Core クエリ（数十万回）による負荷をなくすため。
 /// </summary>
 /// <remarks>
-/// files.db に書き込むのは Indexer だけで、Web はコミット済みの内容を読む（WAL）ため、長めのトランザクションでも検索は妨げない。
+/// DB に書き込むのは Indexer だけで、Web はコミット済みの内容を読む（WAL）ため、長めのトランザクションでも検索は妨げない。
 /// 完了（<see cref="CompleteAsync"/>）せずに破棄した場合、最後のコミット以降の書き込みは取り消される。
 /// </remarks>
 public sealed class FilesWriteSession : IAsyncDisposable
@@ -44,8 +44,8 @@ public sealed class FilesWriteSession : IAsyncDisposable
         _commitInterval = Math.Max(1, commitInterval);
         var connection = (SqliteConnection)db.Database.GetDbConnection();
 
-        _insertDirectory = Create(connection, "INSERT INTO Directories (SearchFolderId, Path) VALUES ($folderId, $path) RETURNING Id;",
-            ("$folderId", SqliteType.Integer), ("$path", SqliteType.Text));
+        _insertDirectory = Create(connection, "INSERT INTO Directories (Path) VALUES ($path) RETURNING Id;",
+            ("$path", SqliteType.Text));
         _insertOwner = Create(connection, "INSERT INTO Owners (Name) VALUES ($name) RETURNING Id;",
             ("$name", SqliteType.Text));
         _selectFolderFiles = Create(connection, """
@@ -53,10 +53,10 @@ public sealed class FilesWriteSession : IAsyncDisposable
             """,
             ("$dirId", SqliteType.Integer));
         _insertFile = Create(connection, """
-            INSERT INTO Files (SearchFolderId, DirectoryId, Name, IsDirectory, Size, Extension, OwnerId, ModifiedAt, CreatedAt)
-            VALUES ($folderId, $dirId, $name, $isDir, $size, $ext, $ownerId, $modAt, $creAt);
+            INSERT INTO Files (DirectoryId, Name, IsDirectory, Size, Extension, OwnerId, ModifiedAt, CreatedAt)
+            VALUES ($dirId, $name, $isDir, $size, $ext, $ownerId, $modAt, $creAt);
             """,
-            ("$folderId", SqliteType.Integer), ("$dirId", SqliteType.Integer), ("$name", SqliteType.Text),
+            ("$dirId", SqliteType.Integer), ("$name", SqliteType.Text),
             ("$isDir", SqliteType.Integer), ("$size", SqliteType.Integer), ("$ext", SqliteType.Text),
             ("$ownerId", SqliteType.Integer), ("$modAt", SqliteType.Text), ("$creAt", SqliteType.Text));
         _updateFile = Create(connection, """
@@ -96,9 +96,8 @@ public sealed class FilesWriteSession : IAsyncDisposable
         }
     }
 
-    public async Task<int> InsertDirectoryAsync(int searchFolderId, string path, CancellationToken ct = default)
+    public async Task<int> InsertDirectoryAsync(string path, CancellationToken ct = default)
     {
-        _insertDirectory.Parameters["$folderId"].Value = searchFolderId;
         _insertDirectory.Parameters["$path"].Value = path;
         var id = Convert.ToInt32(await _insertDirectory.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
         await CountWriteAsync(ct);
@@ -134,10 +133,9 @@ public sealed class FilesWriteSession : IAsyncDisposable
         return files;
     }
 
-    public async Task InsertFileAsync(int searchFolderId, int directoryId, ScannedEntry entry, int? ownerId, CancellationToken ct = default)
+    public async Task InsertFileAsync(int directoryId, ScannedEntry entry, int? ownerId, CancellationToken ct = default)
     {
         var p = _insertFile.Parameters;
-        p["$folderId"].Value = searchFolderId;
         p["$dirId"].Value = directoryId;
         p["$name"].Value = entry.Name;
         SetAttributes(p, entry, ownerId);

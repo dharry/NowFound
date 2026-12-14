@@ -1,3 +1,4 @@
+﻿using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -5,34 +6,42 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace NowFound.Infrastructure.FilesMigrations
 {
     /// <summary>
-    /// files.db のデータ量を減らすためのスキーマ変更。
-    ///   - フルパス列を廃止（フォルダパス＋名前から組み立てる）。
-    ///   - フォルダパスを Directories 表へ、オーナー名を Owners 表へ分離（ファイルごとの重複をなくす）。
-    ///   - FTS5 はファイル名のみ（Files）と、フォルダパス（Directories）に分ける。
-    /// files.db は Indexer が再生成できる派生データのため、データ移行はせず作り直す。
-    /// 次回の Indexer 実行で全件を収集し直す（IndexFolderStates を空にして、必ずフル走査にする）。
+    /// 検索対象フォルダごとの DB（folder-{Id}.db）のスキーマ。
+    ///   - フルパス列はなく、フォルダパス（Directories）とオーナー名（Owners）を別表に 1 回だけ保存する。
+    ///   - DB は 1 つのフォルダだけを持つので、エントリにフォルダの Id は持たない。
+    ///   - FTS5（trigram: 部分一致検索）は、ファイル名（Files）とフォルダパス（Directories）に分ける。
+    /// DB は Indexer が再生成できる派生データのため、スキーマを変えるときは段階的なマイグレーションを足さず、作り直す。
     /// </summary>
-    public partial class NormalizeFilesSchema : Migration
+    public partial class InitialCreate : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            DropOldFullTextSearch(migrationBuilder);
-            migrationBuilder.DropTable(name: "Files");
-            migrationBuilder.Sql("DELETE FROM IndexFolderStates;");
-
             migrationBuilder.CreateTable(
                 name: "Directories",
                 columns: table => new
                 {
                     Id = table.Column<int>(type: "INTEGER", nullable: false)
                         .Annotation("Sqlite:Autoincrement", true),
-                    SearchFolderId = table.Column<int>(type: "INTEGER", nullable: false),
                     Path = table.Column<string>(type: "TEXT", nullable: false)
                 },
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_Directories", x => x.Id);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "IndexState",
+                columns: table => new
+                {
+                    SearchFolderId = table.Column<int>(type: "INTEGER", nullable: false),
+                    SettingsHash = table.Column<string>(type: "TEXT", nullable: false),
+                    LastScanUtc = table.Column<DateTime>(type: "TEXT", nullable: false),
+                    LastFullScanUtc = table.Column<DateTime>(type: "TEXT", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_IndexState", x => x.SearchFolderId);
                 });
 
             migrationBuilder.CreateTable(
@@ -54,7 +63,6 @@ namespace NowFound.Infrastructure.FilesMigrations
                 {
                     Id = table.Column<long>(type: "INTEGER", nullable: false)
                         .Annotation("Sqlite:Autoincrement", true),
-                    SearchFolderId = table.Column<int>(type: "INTEGER", nullable: false),
                     DirectoryId = table.Column<int>(type: "INTEGER", nullable: false),
                     Name = table.Column<string>(type: "TEXT", nullable: false),
                     IsDirectory = table.Column<bool>(type: "INTEGER", nullable: false),
@@ -82,16 +90,15 @@ namespace NowFound.Infrastructure.FilesMigrations
                 });
 
             migrationBuilder.CreateIndex(
-                name: "IX_Directories_SearchFolderId_Path",
+                name: "IX_Directories_Path",
                 table: "Directories",
-                columns: new[] { "SearchFolderId", "Path" },
+                column: "Path",
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_Owners_Name",
-                table: "Owners",
-                column: "Name",
-                unique: true);
+                name: "IX_Files_CreatedAt",
+                table: "Files",
+                column: "CreatedAt");
 
             migrationBuilder.CreateIndex(
                 name: "IX_Files_DirectoryId_Name",
@@ -99,10 +106,31 @@ namespace NowFound.Infrastructure.FilesMigrations
                 columns: new[] { "DirectoryId", "Name" },
                 unique: true);
 
-            migrationBuilder.CreateIndex(name: "IX_Files_Extension", table: "Files", column: "Extension");
-            migrationBuilder.CreateIndex(name: "IX_Files_ModifiedAt", table: "Files", column: "ModifiedAt");
-            migrationBuilder.CreateIndex(name: "IX_Files_OwnerId", table: "Files", column: "OwnerId");
-            migrationBuilder.CreateIndex(name: "IX_Files_SearchFolderId", table: "Files", column: "SearchFolderId");
+            migrationBuilder.CreateIndex(
+                name: "IX_Files_Extension",
+                table: "Files",
+                column: "Extension");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Files_ModifiedAt",
+                table: "Files",
+                column: "ModifiedAt");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Files_OwnerId",
+                table: "Files",
+                column: "OwnerId");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Files_Size",
+                table: "Files",
+                column: "Size");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Owners_Name",
+                table: "Owners",
+                column: "Name",
+                unique: true);
 
             // FTS5（trigram: 部分一致検索）。ファイル名は Files、フォルダパスは Directories を外部コンテンツとして参照する。
             // フォルダパスは Directories に 1 回だけ保存しているので、FTS のキーもフォルダごとに 1 回で済む。
@@ -141,63 +169,22 @@ namespace NowFound.Infrastructure.FilesMigrations
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS Directories_ad;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS Directories_ai;");
             migrationBuilder.Sql("DROP TABLE IF EXISTS DirectoriesFts;");
-            DropOldFullTextSearch(migrationBuilder);
-            migrationBuilder.DropTable(name: "Files");
-            migrationBuilder.DropTable(name: "Owners");
-            migrationBuilder.DropTable(name: "Directories");
-            migrationBuilder.Sql("DELETE FROM IndexFolderStates;");
-
-            // 変更前（InitialCreate）のスキーマ。データは再収集で戻る。
-            migrationBuilder.CreateTable(
-                name: "Files",
-                columns: table => new
-                {
-                    Id = table.Column<long>(type: "INTEGER", nullable: false)
-                        .Annotation("Sqlite:Autoincrement", true),
-                    SearchFolderId = table.Column<int>(type: "INTEGER", nullable: false),
-                    Name = table.Column<string>(type: "TEXT", nullable: false),
-                    FolderPath = table.Column<string>(type: "TEXT", nullable: false),
-                    FullPath = table.Column<string>(type: "TEXT", nullable: false),
-                    IsDirectory = table.Column<bool>(type: "INTEGER", nullable: false),
-                    Size = table.Column<long>(type: "INTEGER", nullable: true),
-                    Extension = table.Column<string>(type: "TEXT", nullable: false),
-                    Owner = table.Column<string>(type: "TEXT", nullable: true),
-                    ModifiedAt = table.Column<DateTime>(type: "TEXT", nullable: false),
-                    CreatedAt = table.Column<DateTime>(type: "TEXT", nullable: false)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_Files", x => x.Id);
-                });
-
-            migrationBuilder.CreateIndex(name: "IX_Files_Extension", table: "Files", column: "Extension");
-            migrationBuilder.CreateIndex(name: "IX_Files_ModifiedAt", table: "Files", column: "ModifiedAt");
-            migrationBuilder.CreateIndex(
-                name: "IX_Files_SearchFolderId_FullPath",
-                table: "Files",
-                columns: new[] { "SearchFolderId", "FullPath" },
-                unique: true);
-
-            migrationBuilder.Sql(@"CREATE VIRTUAL TABLE FilesFts USING fts5(
-                Name, FolderPath, content='Files', content_rowid='Id', tokenize='trigram');");
-            migrationBuilder.Sql(@"CREATE TRIGGER Files_ai AFTER INSERT ON Files BEGIN
-                INSERT INTO FilesFts(rowid, Name, FolderPath) VALUES (new.Id, new.Name, new.FolderPath);
-            END;");
-            migrationBuilder.Sql(@"CREATE TRIGGER Files_ad AFTER DELETE ON Files BEGIN
-                INSERT INTO FilesFts(FilesFts, rowid, Name, FolderPath) VALUES ('delete', old.Id, old.Name, old.FolderPath);
-            END;");
-            migrationBuilder.Sql(@"CREATE TRIGGER Files_au AFTER UPDATE ON Files BEGIN
-                INSERT INTO FilesFts(FilesFts, rowid, Name, FolderPath) VALUES ('delete', old.Id, old.Name, old.FolderPath);
-                INSERT INTO FilesFts(rowid, Name, FolderPath) VALUES (new.Id, new.Name, new.FolderPath);
-            END;");
-        }
-
-        private static void DropOldFullTextSearch(MigrationBuilder migrationBuilder)
-        {
-            migrationBuilder.Sql("DROP TRIGGER IF EXISTS Files_ai;");
-            migrationBuilder.Sql("DROP TRIGGER IF EXISTS Files_ad;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS Files_au;");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS Files_ad;");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS Files_ai;");
             migrationBuilder.Sql("DROP TABLE IF EXISTS FilesFts;");
+
+            migrationBuilder.DropTable(
+                name: "Files");
+
+            migrationBuilder.DropTable(
+                name: "IndexState");
+
+            migrationBuilder.DropTable(
+                name: "Directories");
+
+            migrationBuilder.DropTable(
+                name: "Owners");
         }
     }
 }

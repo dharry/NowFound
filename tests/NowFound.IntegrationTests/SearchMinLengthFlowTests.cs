@@ -102,7 +102,7 @@ public sealed class SearchMinLengthFlowTests : IDisposable
         await admin.SetLanguageAsync("en");
         await RequireFileNameLengthAsync(3);
 
-        var html = await admin.GetStringAsync("/?Conditions[0].Field=FileName&Conditions[0].Text=ab", TestContext.Current.CancellationToken);
+        var html = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=FileName&Conditions[0].Text=ab", TestContext.Current.CancellationToken);
 
         Assert.Contains("Enter at least 3 characters for File name.", html);
         Assert.DoesNotContain(await LogsAsync(OperationType.Search), l => true);
@@ -113,8 +113,10 @@ public sealed class SearchMinLengthFlowTests : IDisposable
     {
         var admin = await AdminAsync();
         await RequireFileNameLengthAsync(3);
+        var root = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
+        await admin.PostFormAsync("/Folders/Save", "/Folders/Create", [new("Name", "Temp"), new("Path", root)]);
 
-        var html = await admin.GetStringAsync("/?Conditions[0].Field=Extension&Conditions[0].Text=js", TestContext.Current.CancellationToken);
+        var html = await admin.GetStringAsync("/?FolderId=1&Conditions[0].Field=Extension&Conditions[0].Text=js", TestContext.Current.CancellationToken);
 
         Assert.DoesNotContain("role=\"alert\"", html);
         Assert.Single(await LogsAsync(OperationType.Search));
@@ -125,7 +127,7 @@ public sealed class SearchMinLengthFlowTests : IDisposable
     {
         var admin = await AdminAsync();
         await RequireFileNameLengthAsync(3);
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/?Conditions[0].Field=All&Conditions[0].Text=ab");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/?FolderId=1&Conditions[0].Field=All&Conditions[0].Text=ab");
         request.Headers.Add(Web.Controllers.HomeController.IncrementalHeader, "1");
 
         var response = await admin.SendAsync(request, TestContext.Current.CancellationToken);

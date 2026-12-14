@@ -21,8 +21,19 @@ public sealed record RuntimeSummary(string FrameworkDescription, string Version,
 public sealed record TableCount(string Table, long Rows, bool FromStatistics = false);
 
 /// <summary>データベース 1 つ分の情報。<paramref name="Name"/> は main / ope / files。</summary>
+/// <param name="Label">files のとき、検索対象フォルダの名前（フォルダごとに DB が別なので、1 つの検索対象フォルダにつき 1 件）。</param>
+/// <param name="LastScanUtc">files のとき、Indexer が最後に走査を始めた時刻（まだ収集されていなければ <c>null</c>）。</param>
+/// <param name="NotIndexed">files のとき、DB がまだない（Indexer が収集していない）。</param>
 public sealed record DatabaseSummary(
-    string Name, string Provider, string? EngineVersion, string? Path, long? SizeBytes, IReadOnlyList<TableCount> Tables);
+    string Name,
+    string Provider,
+    string? EngineVersion,
+    string? Path,
+    long? SizeBytes,
+    IReadOnlyList<TableCount> Tables,
+    string? Label = null,
+    DateTime? LastScanUtc = null,
+    bool NotIndexed = false);
 
 public sealed record HostInfo(HostSummary Host, RuntimeSummary Runtime, IReadOnlyList<DatabaseSummary> Databases);
 
