@@ -549,33 +549,24 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
             return Result(items);
         }
 
-        // 上限以内: 各 DB から「開始 + ページサイズ」件までを指定の並べ替えで取り、メモリ上でまとめて並べ替える。
-        var perFolder = (int)end;
-        var candidates = new List<(ResultRow Row, int Order, AllowedFolder Folder)>();
-        for (var i = 0; i < counts.Count; i++)
+        // 上限以内: 各 DB を指定の並べ替えで流し、順に突き合わせて（k 件のマージ）、開始位置まで読み飛ばしてページ分だけ取る。
+        // 候補を全件ためて並べ替えず、メモリは DB の数に比例する程度。各 DB の読み取りは「開始 + ページサイズ」件までで打ち切る。
+        var skipped = 0L;
+        await foreach (var (row, folder) in MergeFoldersAsync(counts.Select(c => c.Folder), request, (int)end, matchById: true, ct))
         {
-            var folder = counts[i].Folder;
-            var (opened, _) = Open(folder, request);
-            if (opened is null)
+            if (skipped++ < start)
             {
                 continue;
             }
 
-            await using (opened)
+            items.Add(ToItem(row, folder));
+            if (items.Count >= pageSize)
             {
-                var ordered = Order(MatchingById(opened.Db, opened.Prepared.Query), request.SortKey, request.Descending);
-                var rows = await ToRows(ordered.Take(perFolder)).ToListAsync(ct);
-                candidates.AddRange(rows.Select(r => (r, i, folder)));
+                break;
             }
         }
 
-        var comparison = RowComparison(request.SortKey, request.Descending);
-        candidates.Sort((a, b) =>
-        {
-            var c = comparison(a.Row, b.Row);
-            return c != 0 ? c : a.Order.CompareTo(b.Order);
-        });
-        return Result([.. candidates.Skip((int)start).Take(pageSize).Select(c => ToItem(c.Row, c.Folder))]);
+        return Result(items);
     }
 
     /// <summary>
@@ -592,11 +583,38 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
         }
 
         request = ForCrossFolder(request);
+        var written = 0;
+        await foreach (var (row, folder) in MergeFoldersAsync(targets, request, maxRows, matchById: false, ct))
+        {
+            yield return ToItem(row, folder);
+            if (++written >= maxRows)
+            {
+                yield break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// フォルダごとの DB を指定の並べ替えで流し、先頭の行を優先度付きキューで突き合わせて 1 本にまとめる（k 件のマージ）。
+    /// 次の行の選択は DB の数に対して対数時間。同順位は、先に開いたフォルダ（渡した順）を先にする。
+    /// 読み終えた DB はすぐに閉じ、途中で打ち切られたときも、開いている DB をすべて閉じる。
+    /// </summary>
+    /// <param name="perFolderLimit">1 つの DB から読む最大行数。</param>
+    /// <param name="matchById">ページ表示用に、ヒットした Id から行を引く形（<see cref="MatchingById"/>）で並べ替える。</param>
+    private async IAsyncEnumerable<(ResultRow Row, AllowedFolder Folder)> MergeFoldersAsync(
+        IEnumerable<AllowedFolder> folders, SearchRequest request, int perFolderLimit, bool matchById,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
         var comparison = RowComparison(request.SortKey, request.Descending);
+        var queue = new PriorityQueue<MergeStream, MergeStream>(Comparer<MergeStream>.Create((a, b) =>
+        {
+            var c = comparison(a.Enumerator.Current, b.Enumerator.Current);
+            return c != 0 ? c : a.Order.CompareTo(b.Order);
+        }));
         var streams = new List<MergeStream>();
         try
         {
-            foreach (var folder in targets)
+            foreach (var folder in folders)
             {
                 var (opened, _) = Open(folder, request);
                 if (opened is null)
@@ -604,42 +622,32 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
                     continue;
                 }
 
-                var enumerator = ToRows(Order(opened.Prepared.Query, request.SortKey, request.Descending).Take(maxRows))
-                    .AsAsyncEnumerable().GetAsyncEnumerator(ct);
+                var ordered = matchById
+                    ? Order(MatchingById(opened.Db, opened.Prepared.Query), request.SortKey, request.Descending)
+                    : Order(opened.Prepared.Query, request.SortKey, request.Descending);
+                var enumerator = ToRows(ordered.Take(perFolderLimit)).AsAsyncEnumerable().GetAsyncEnumerator(ct);
                 var stream = new MergeStream(opened, enumerator, streams.Count);
                 streams.Add(stream);
-                if (!await enumerator.MoveNextAsync())
+                if (await enumerator.MoveNextAsync())
                 {
-                    stream.Done = true;
+                    queue.Enqueue(stream, stream);
+                }
+                else
+                {
+                    await stream.CloseAsync();
                 }
             }
 
-            for (var written = 0; written < maxRows; written++)
+            while (queue.TryDequeue(out var best, out _))
             {
-                MergeStream? best = null;
-                foreach (var stream in streams)
+                yield return (best.Enumerator.Current, best.Opened.Folder);
+                if (await best.Enumerator.MoveNextAsync())
                 {
-                    if (stream.Done)
-                    {
-                        continue;
-                    }
-
-                    // 同順位はフォルダの順（先に開いたほう）を先にする。
-                    if (best is null || comparison(stream.Enumerator.Current, best.Enumerator.Current) < 0)
-                    {
-                        best = stream;
-                    }
+                    queue.Enqueue(best, best);
                 }
-
-                if (best is null)
+                else
                 {
-                    yield break;
-                }
-
-                yield return ToItem(best.Enumerator.Current, best.Opened.Folder);
-                if (!await best.Enumerator.MoveNextAsync())
-                {
-                    best.Done = true;
+                    await best.CloseAsync();
                 }
             }
         }
@@ -647,8 +655,7 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
         {
             foreach (var stream in streams)
             {
-                await stream.Enumerator.DisposeAsync();
-                await stream.Opened.DisposeAsync();
+                await stream.CloseAsync();
             }
         }
     }
@@ -661,7 +668,20 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
 
         public int Order => order;
 
-        public bool Done { get; set; }
+        private bool _closed;
+
+        /// <summary>読み取りと DB を閉じる（何度呼んでもよい）。</summary>
+        public async ValueTask CloseAsync()
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            _closed = true;
+            await enumerator.DisposeAsync();
+            await opened.DisposeAsync();
+        }
     }
 
     /// <summary>

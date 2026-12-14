@@ -265,6 +265,25 @@ public sealed class CrossFolderSearchTests : IAsyncLifetime
         Assert.Equal(expected.Select(i => i.FullPath), cross.Select(i => i.FullPath));
     }
 
+    [Theory]
+    [MemberData(nameof(ExportCases))]
+    public async Task EveryPage_IsTheMatchingSliceOfTheExport(SearchSortKey key, bool desc)
+    {
+        await EnableAsync();
+        await _settings.SetDefaultPageSizeAsync(3, TestContext.Current.CancellationToken);
+        var exported = (await Collect(Request(_adminId, true, null, 1, key, desc), 1000)).Select(i => i.FullPath).ToList();
+
+        var pages = new List<string>();
+        for (var p = 1; p <= 3; p++)
+        {
+            var page = await _search.SearchAsync(Request(_adminId, true, null, p, key, desc), TestContext.Current.CancellationToken);
+            Assert.Equal(exported.Skip((p - 1) * 3).Take(3), page.Items.Select(i => i.FullPath));
+            pages.AddRange(page.Items.Select(i => i.FullPath));
+        }
+
+        Assert.Equal(exported, pages);
+    }
+
     [Fact]
     public async Task Export_StopsAtMaxRows()
     {
