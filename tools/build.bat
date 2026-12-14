@@ -3,7 +3,9 @@ rem NowFound full build: tests -> Windows publish (zip) -> Windows installer (co
 rem   tools\build.bat                     Run everything; outputs are written to dist\
 rem   tools\build.bat -Version 1.2.3      Set the installer version
 rem   tools\build.bat -SkipTests          Build only; skip dotnet test
-rem Outputs: dist\NowFound-publish.zip, dist\NowFound-Setup-<version>.exe
+rem   tools\build.bat -IncludeLinux        Also package the Linux files (dist\NowFound-publish.tar.gz)
+rem Windows only by default. The Linux package is optional (-IncludeLinux).
+rem Outputs: dist\NowFound-publish.zip, dist\NowFound-Setup-<version>.exe (+ NowFound-publish.tar.gz with -IncludeLinux)
 rem Requires Inno Setup 7 (C:\Program Files\Inno Setup 7, or set INNO_SETUP_DIR).
 setlocal
 
@@ -11,14 +13,17 @@ set HELP=
 for %%H in (-h --help -help /h /help) do if /i "%~1"=="%%H" set HELP=1
 if "%~1"=="/?" set HELP=1
 if defined HELP (
-    echo Usage: tools\build.bat [-Version ^<x.y.z^>] [-SkipTests]
+    echo Usage: tools\build.bat [-Version ^<x.y.z^>] [-SkipTests] [-IncludeLinux]
     echo.
     echo Full build: tests, Windows publish ^(zip^) and the Windows installer.
+    echo Windows only by default; the Linux package is optional ^(-IncludeLinux^).
     echo Outputs ^(in dist\^): NowFound-publish.zip, NowFound-Setup-^<version^>.exe
+    echo ^(plus NowFound-publish.tar.gz with -IncludeLinux^)
     echo.
     echo Options:
     echo   -Version ^<x.y.z^>    Installer version ^(default: 1.0.0^)
     echo   -SkipTests          Build only; skip dotnet test
+    echo   -IncludeLinux       Also package the Linux files ^(dist\NowFound-publish.tar.gz^)
     echo   -h, --help, -help   Show this usage
     echo.
     echo Requires Inno Setup 7 ^(C:\Program Files\Inno Setup 7, or set INNO_SETUP_DIR^).
