@@ -11,12 +11,37 @@ public static class DateTimeRange
     public static (DateTime? FromUtc, DateTime? ToUtc) ToUtc(DateTime? from, DateTime? to, TimeZoneInfo? timeZone = null)
     {
         var tz = timeZone ?? TimeZoneInfo.Local;
-        DateTime? fromUtc = from.HasValue
-            ? TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(from.Value.Date, DateTimeKind.Unspecified), tz)
-            : null;
-        DateTime? toUtc = to.HasValue
-            ? TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(to.Value.Date.AddDays(1), DateTimeKind.Unspecified), tz)
-            : null;
-        return (fromUtc, toUtc);
+        return (FromUtc(from, tz), ToUtc(to, tz));
+    }
+
+    /// <summary>開始日の 00:00（現地）。表せない（最小日の前になる）場合は、下限なし（null）。</summary>
+    private static DateTime? FromUtc(DateTime? from, TimeZoneInfo tz)
+    {
+        if (from is not { } value)
+        {
+            return null;
+        }
+
+        try
+        {
+            return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(value.Date, DateTimeKind.Unspecified), tz);
+        }
+        catch (ArgumentException) when (value.Date == DateTime.MinValue.Date)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 終了日の翌日 00:00（現地）。最大日は翌日を表せないので、上限なし（null）にする（最大日の終わりまで、すべてが範囲内）。
+    /// </summary>
+    private static DateTime? ToUtc(DateTime? to, TimeZoneInfo tz)
+    {
+        if (to is not { } value || value.Date == DateTime.MaxValue.Date)
+        {
+            return null;
+        }
+
+        return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(value.Date.AddDays(1), DateTimeKind.Unspecified), tz);
     }
 }
