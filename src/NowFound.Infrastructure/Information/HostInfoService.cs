@@ -159,7 +159,7 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
 
     /// <summary>
     /// sqlite_stat1 に記録されたテーブルごとの行数（stat 列の先頭の数）。ANALYZE が一度も実行されていなければ空。
-    /// 1 つのテーブルに索引ごとの行があるが、先頭の数はどれもテーブルの行数なので、最初の行を使う。
+    /// 1 つのテーブルに索引ごとの行があり、通常の索引の先頭の数はテーブルの行数。部分索引は一部の行しか数えないので、最大の数を使う。
     /// </summary>
     private static async Task<Dictionary<string, long>> ReadStatisticsRowCountsAsync(
         System.Data.Common.DbCommand command, CancellationToken ct)
@@ -185,7 +185,10 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
             if (long.TryParse(end < 0 ? stat : stat[..end], System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var rows))
             {
-                counts.TryAdd(reader.GetString(0), rows);
+                var table = reader.GetString(0);
+
+                // 部分索引（WHERE 付き）の行は、その条件に合う行数しか持たない。表全体の行数は、索引ごとの数の最大。
+                counts[table] = counts.TryGetValue(table, out var known) ? Math.Max(known, rows) : rows;
             }
         }
 

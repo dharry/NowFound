@@ -60,6 +60,10 @@ public class FilesDbContext(DbContextOptions<FilesDbContext> options) : DbContex
             // 作成日時・サイズの条件で、ヒットが少ないときに全件を読まないための索引（数千万件規模で数秒 → 数 ms）。
             e.HasIndex(x => x.CreatedAt);
             e.HasIndex(x => x.Size);
+
+            // 差分更新の開始時に、ディレクトリのエントリだけを取り出すための部分索引（表全体を走査しない）。
+            e.HasIndex(x => new { x.DirectoryId, x.Name, x.ModifiedAt }, "IX_Files_Directories")
+                .HasFilter("\"IsDirectory\"");
         });
 
         builder.Entity<IndexState>(e =>
