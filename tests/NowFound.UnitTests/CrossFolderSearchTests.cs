@@ -236,6 +236,20 @@ public sealed class CrossFolderSearchTests : IAsyncLifetime
         Assert.Equal(5, all.Distinct().Count());
     }
 
+    [Fact]
+    public async Task OverTheLimit_PageSizeLargerThanTheLimit_ReturnsOnlyTheLimit()
+    {
+        await EnableAsync();
+        await _settings.SetDefaultPageSizeAsync(10, TestContext.Current.CancellationToken);
+        var search = new SearchService(
+            _scope.ServiceProvider.GetRequiredService<AppDbContext>(), _host.FilesFactory, _settings) { CountLimit = 5 };
+
+        var page = await search.SearchAsync(Request(_adminId, true, null), TestContext.Current.CancellationToken);
+
+        Assert.True(page.IsTotalCapped);
+        Assert.Equal(5, page.Items.Count);
+    }
+
     public static TheoryData<SearchSortKey, bool> ExportCases() => SortCases();
 
     [Theory]

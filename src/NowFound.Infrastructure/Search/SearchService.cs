@@ -390,9 +390,11 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
         // あいまいな検索（上限超え）は、全ヒットをフォルダと結合して並べ替えると重いため、
         // 指定の並べ替えをせず主キー（rowid）順に先頭から返す。主キー順は走査順なので、フォルダごとにまとまって並ぶ。
         var ordered = capped ? prepared.InStorageOrder : Order(MatchingById(opened.Db, query), request.SortKey, request.Descending);
+        // ページ送りも上限件数までなので、最終ページは上限を超えないよう、残りの件数で切る（横断検索と同じ）。
+        var take = (int)Math.Min(pageSize, total - (long)(page - 1) * pageSize);
         var rows = await ToRows(ordered
                 .Skip((page - 1) * pageSize)
-                .Take(pageSize))
+                .Take(take))
             .ToListAsync(ct);
 
         return new SearchPage([.. rows.Select(r => ToItem(r, opened.Folder))], page, pageSize, total, capped, IsUnsorted: capped);

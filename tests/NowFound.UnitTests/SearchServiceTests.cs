@@ -429,9 +429,23 @@ public sealed class SearchServiceTests : IAsyncLifetime
         Assert.Equal(5, first.TotalCount);
         Assert.Equal(2, first.TotalPages);
         Assert.Equal(3, first.Items.Count);
-        Assert.Equal(3, second.Items.Count);
+        Assert.Equal(2, second.Items.Count); // 上限 5 件までなので、最終ページは残りの 2 件だけ。
         Assert.Empty(beyond.Items);
         Assert.True(beyond.IsTotalCapped);
+    }
+
+    [Fact]
+    public async Task Capped_PageSizeLargerThanTheLimit_ReturnsOnlyTheLimit()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var users = _scope.ServiceProvider.GetRequiredService<IUserAdminService>();
+        await users.SetPageSizeAsync(_adminId, 10, ct);
+
+        var page = await CappedService(5).SearchAsync(
+            new SearchRequest(_adminId, true, [], SearchOperator.And, _folderId, null, 1), ct);
+
+        Assert.True(page.IsTotalCapped);
+        Assert.Equal(5, page.Items.Count);
     }
 
     [Fact]
@@ -452,7 +466,7 @@ public sealed class SearchServiceTests : IAsyncLifetime
 
         Assert.True(first.IsUnsorted);
         Assert.Equal(byId.Take(3), first.Items.Select(i => i.Name));
-        Assert.Equal(byId.Skip(3).Take(3), second.Items.Select(i => i.Name));
+        Assert.Equal(byId.Skip(3).Take(2), second.Items.Select(i => i.Name)); // 上限 5 件まで。
     }
 
     [Fact]
