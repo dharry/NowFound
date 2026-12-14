@@ -255,6 +255,12 @@
   <data name="Search.Tree.Label" xml:space="preserve">
     <value>Search folders</value>
   </data>
+  <data name="Search.Overview.Title" xml:space="preserve">
+    <value>Search folders</value>
+  </data>
+  <data name="Search.Overview.Intro" xml:space="preserve">
+    <value>Choose a folder, or enter a keyword above to search.</value>
+  </data>
   <data name="Search.Tree.NoFolders" xml:space="preserve">
     <value>There are no folders you can view. Ask an administrator to assign you to a group.</value>
   </data>

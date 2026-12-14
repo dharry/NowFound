@@ -161,7 +161,7 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
             ("text", "TXT", "テキスト", "txt"));
 
         Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
-        var results = await admin.GetStringAsync("/", TestContext.Current.CancellationToken);
+        var results = await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken);
         Assert.Equal("text|テキスト|TXT", IconOf(results, "notes.txt"));
         Assert.StartsWith("custom-", IconOf(results, "app.trace"));
         Assert.EndsWith("|ログ|📜".Replace("📜", "&#x1F4DC;"), IconOf(results, "app.trace"));
@@ -182,7 +182,7 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
         var user = _factory.CreateBrowserLikeClient();
         await user.LoginAsync("user@example.com", "Passw0rd!");
 
-        var userResults = await user.GetStringAsync("/", TestContext.Current.CancellationToken);
+        var userResults = await user.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken);
         Assert.Equal("text|テキスト|TXT", IconOf(userResults, "notes.txt"));
         Assert.StartsWith("custom-", IconOf(userResults, "app.trace"));
         Assert.Equal("file|その他|❔", IconOf(userResults, "pic.png"));
@@ -205,12 +205,30 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task FolderTiles_UseTheSameFolderIcon_AsTheResultsList()
+    {
+        var admin = await AdminAsync();
+        await SeedFilesAsync(admin, "notes.txt");
+        var ct = TestContext.Current.CancellationToken;
+
+        // 既定のアイコン
+        var defaultTiles = System.Net.WebUtility.HtmlDecode(await admin.GetStringAsync("/", ct));
+        Assert.Contains("<span class=\"file-icon\" data-kind=\"folder\" aria-hidden=\"true\">📁</span>", defaultTiles);
+
+        // 管理者が「フォルダ」のアイコンを変えると、タイルにも反映される
+        await PostKindsAsync(admin, Folder("🗂️", "ディレクトリ"), Generic());
+        var tiles = System.Net.WebUtility.HtmlDecode(await admin.GetStringAsync("/", ct));
+        Assert.Contains("<span class=\"file-icon\" data-kind=\"folder\" aria-hidden=\"true\">🗂️</span>", tiles);
+        Assert.DoesNotContain("📁", tiles);
+    }
+
+    [Fact]
     public async Task Reset_RestoresTheDefaults_InTheEditorAndTheResults()
     {
         var admin = await AdminAsync();
         await SeedFilesAsync(admin, "notes.txt");
         await PostKindsAsync(admin, Folder(), Generic(), ("text", "TXT", "テキスト", "txt"));
-        Assert.Contains("TXT", IconOf(await admin.GetStringAsync("/", TestContext.Current.CancellationToken), "notes.txt"));
+        Assert.Contains("TXT", IconOf(await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken), "notes.txt"));
 
         var reset = await admin.PostFormAsync("/Settings/ResetFileKinds", SettingsPage, []);
 
@@ -218,7 +236,7 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
         var page = await admin.GetStringAsync(SettingsPage, TestContext.Current.CancellationToken);
         Assert.Contains("現在は標準の設定を使っています", page);
         Assert.Contains("既定の設定に戻しました", page);
-        Assert.Equal("text|テキストファイル|&#x1F4DD;", IconOf(await admin.GetStringAsync("/", TestContext.Current.CancellationToken), "notes.txt"));
+        Assert.Equal("text|テキストファイル|&#x1F4DD;", IconOf(await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken), "notes.txt"));
     }
 
     [Fact]
@@ -229,7 +247,7 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
 
         await PostKindsAsync(admin, Folder(), Generic(), (null, "★", "区切りいろいろ", "*.alpha, .BETA;gamma、delta\r\neps"));
 
-        var results = await admin.GetStringAsync("/", TestContext.Current.CancellationToken);
+        var results = await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken);
         foreach (var name in new[] { "a.alpha", "b.beta", "c.gamma", "d.delta", "e.eps" })
         {
             Assert.EndsWith("|区切りいろいろ|★", IconOf(results, name));
@@ -307,7 +325,7 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
 
         await PostKindsAsync(admin, Folder(), Generic(), (null, "A", "A", "x"), (null, "B", "B", "x"));
 
-        Assert.StartsWith("log|ログ|", IconOf(await admin.GetStringAsync("/", TestContext.Current.CancellationToken), "app.log"));
+        Assert.StartsWith("log|ログ|", IconOf(await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken), "app.log"));
     }
 
     // ---- 安全性 ----
@@ -322,7 +340,7 @@ public sealed partial class FileKindSettingsFlowTests : IDisposable
             (null, "<i>", "<script>alert(1)</script>", "evil"));
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
 
-        foreach (var page in new[] { await admin.GetStringAsync("/", TestContext.Current.CancellationToken), await admin.GetStringAsync(SettingsPage, TestContext.Current.CancellationToken) })
+        foreach (var page in new[] { await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken), await admin.GetStringAsync(SettingsPage, TestContext.Current.CancellationToken) })
         {
             Assert.DoesNotContain("<script>alert(1)</script>", page);
             Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", page);

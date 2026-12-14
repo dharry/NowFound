@@ -86,6 +86,19 @@ public class HomeController(
             return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
         }
 
+        // 条件もフォルダ指定もない初期表示では検索しない（収集順の先頭を並べても意味がなく、毎回 files.db を引くため）。
+        // 代わりに、検索対象のフォルダ一覧を出す。
+        if (model.Conditions.All(c => c.IsEmpty) && model.FolderId is null && string.IsNullOrEmpty(model.FolderPath))
+        {
+            if (isIncremental)
+            {
+                model.Folders = await searchService.GetAccessibleFoldersAsync(UserId, IsAdmin, ct);
+            }
+
+            model.Result = null;
+            return isIncremental ? PartialView("_SearchResultsPartial", model) : View(model);
+        }
+
         // 条件指定またはフォルダ絞り込みを伴う検索の 1 ページ目のみ記録する（ページ送りでの重複を避ける）。
         // インクリメンタルサーチの途中経過は、入力のたびに記録が溢れるため記録しない（Enter / 検索ボタンでの実行は記録する）。
         if (!isIncremental && model.Page <= 1 && (model.FolderId is not null || model.Conditions.Any(c => !c.IsEmpty)))

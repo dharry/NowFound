@@ -463,6 +463,36 @@ table.hide-col-ip [data-col="ip"] {
 .tree .toggle { min-width: 0; height: 24px; padding: 0 6px; background: transparent; color: var(--md-on-surface-variant); }
 .tree .toggle:hover { box-shadow: none; }
 
+.folder-overview h2 { margin: 0 0 4px; font-size: 1.125rem; }
+.folder-cards {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.folder-cards a {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-small);
+  color: var(--md-on-surface);
+  text-decoration: none;
+}
+.folder-cards a:hover,
+.folder-cards a:focus-visible {
+  border-color: var(--md-primary);
+  color: var(--md-primary);
+}
+.folder-cards .folder-name { font-weight: 600; }
+.folder-cards .folder-path {
+  color: var(--md-on-surface-variant);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
 .results-toolbar { display: flex; gap: 16px; align-items: center; margin-bottom: 8px; }
 .results-toolbar .export-form { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
 .results-toolbar .export-form select { width: auto; }

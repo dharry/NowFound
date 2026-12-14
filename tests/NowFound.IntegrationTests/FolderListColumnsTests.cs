@@ -68,7 +68,7 @@ public sealed class FolderListColumnsTests : IDisposable
         var client = _factory.CreateBrowserLikeClient();
         await client.LoginAsAdminAsync();
 
-        var page = await client.GetStringAsync("/", TestContext.Current.CancellationToken);
+        var page = await client.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken);
 
         Assert.Contains("class=\"summary\" aria-live=\"polite\"", page);
         Assert.Contains("id=\"copy-status\" role=\"status\" aria-live=\"polite\"", page);

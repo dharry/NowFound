@@ -1,0 +1,29 @@
+@using Microsoft.Extensions.Localization
+@using NowFound.Web.Resources
+@model SearchViewModel
+@inject IStringLocalizer<SearchResource> L
+
+@* 検索を実行していない初期表示。検索対象のフォルダ一覧（クリックでそのフォルダを閲覧）。アイコンは、結果一覧のフォルダと同じ（管理者が設定した「フォルダ」の種類）。 *@
+<div class="folder-overview">
+    <h2>@L["Search.Overview.Title"]</h2>
+    <p class="muted">@L["Search.Overview.Intro"]</p>
+    @if (Model.Folders.Count == 0)
+    {
+        <p class="muted">@L["Search.Tree.NoFolders"]</p>
+    }
+    else
+    {
+        <ul class="folder-cards">
+            @foreach (var folder in Model.Folders)
+            {
+                <li>
+                    <a href="@Url.Action("Index", "Home", Model.ToRouteValues(1, folderId: folder.Id, folderPath: ""))"
+                       data-folder-id="@folder.Id" data-folder-path="">
+                        <span class="folder-name"><span class="file-icon" data-kind="@Model.FileKinds.Folder.Id" aria-hidden="true">@Model.FileKinds.Folder.Icon</span>@folder.Name</span>
+                        <span class="folder-path">@folder.Path</span>
+                    </a>
+                </li>
+            }
+        </ul>
+    }
+</div>

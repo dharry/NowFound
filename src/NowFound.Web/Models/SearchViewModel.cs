@@ -33,6 +33,7 @@ public class SearchViewModel : SearchQueryInput
 
     public IReadOnlyList<AccessibleFolder> Folders { get; set; } = [];
 
+    /// <summary>検索結果。検索を実行していない初期表示（条件もフォルダ指定もない）では null で、フォルダ一覧を出す。</summary>
     public SearchPage? Result { get; set; }
 
     public IReadOnlyList<SavedSearchSummary> SavedSearches { get; set; } = [];

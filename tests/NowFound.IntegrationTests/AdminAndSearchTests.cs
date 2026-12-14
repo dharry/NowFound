@@ -159,7 +159,7 @@ public sealed class AdminAndSearchTests : IDisposable
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 
-        var html = await admin.GetStringAsync("/?Sort=Size&Desc=true", TestContext.Current.CancellationToken);
+        var html = await admin.GetStringAsync("/?FolderId=1&Sort=Size&Desc=true", TestContext.Current.CancellationToken);
 
         Assert.True(html.IndexOf("beta.txt", StringComparison.Ordinal) < html.IndexOf("alpha.txt", StringComparison.Ordinal));
         Assert.Contains("aria-sort=\"descending\"", html);
@@ -206,7 +206,7 @@ public sealed class AdminAndSearchTests : IDisposable
             await files.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 
-        var html = await admin.GetStringAsync("/", TestContext.Current.CancellationToken);
+        var html = await admin.GetStringAsync("/?FolderId=1", TestContext.Current.CancellationToken);
 
         foreach (var (kind, label) in new[]
         {

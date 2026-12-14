@@ -175,7 +175,9 @@ public sealed partial class SizeSearchFlowTests : IDisposable
         var html = await admin.GetStringAsync(Query("GreaterThan", value, "KB"), TestContext.Current.CancellationToken);
 
         Assert.Contains("サイズは 0 以上の数値で指定してください", html);
-        Assert.Equal(["big.dat", "huge.dat", "small.dat"], ResultNames(html).Where(n => n != "some-folder"));
+        // 無視した結果、検索条件が残らないので検索は実行されず、フォルダ一覧の初期表示になる。
+        Assert.Empty(ResultNames(html));
+        Assert.Contains("folder-overview", html);
     }
 
     [Fact]

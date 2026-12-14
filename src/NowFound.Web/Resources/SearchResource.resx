@@ -255,6 +255,12 @@
   <data name="Search.Tree.Label" xml:space="preserve">
     <value>検索対象フォルダ</value>
   </data>
+  <data name="Search.Overview.Title" xml:space="preserve">
+    <value>検索対象のフォルダ</value>
+  </data>
+  <data name="Search.Overview.Intro" xml:space="preserve">
+    <value>フォルダを選ぶか、上の欄にキーワードを入力して検索します。</value>
+  </data>
   <data name="Search.Tree.NoFolders" xml:space="preserve">
     <value>閲覧できるフォルダがありません。管理者にグループへの割り当てを依頼してください。</value>
   </data>

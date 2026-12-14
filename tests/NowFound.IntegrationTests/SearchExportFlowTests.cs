@@ -153,10 +153,10 @@ public sealed class SearchExportFlowTests : IDisposable
         Assert.Contains("name=\"encoding\"", adminHtml);
         Assert.Contains("name=\"FolderId\" value=\"1\"", adminHtml);
 
-        Assert.DoesNotContain("class=\"export-form\"", await user.GetStringAsync("/", ct));
+        Assert.DoesNotContain("class=\"export-form\"", await user.GetStringAsync("/?FolderId=1", ct));
 
         await SaveExportSettingsAsync(admin, allowAll: true, maxRows: "1000");
-        Assert.Contains("class=\"export-form\"", await user.GetStringAsync("/", ct));
+        Assert.Contains("class=\"export-form\"", await user.GetStringAsync("/?FolderId=1", ct));
     }
 
     [Fact]
