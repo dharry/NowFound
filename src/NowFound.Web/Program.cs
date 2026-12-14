@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Identity;
+﻿using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -53,11 +53,21 @@ var filesDbMmapSizeBytes = filesDbMmapSizeMb is >= 0 and <= 4096
     ? filesDbMmapSizeMb * 1024 * 1024
     : DependencyInjection.DefaultFilesDbMmapSizeBytes;
 
+// PBKDF2 の反復回数。テストの高速化用で、Development のときだけ設定値を使う（本番では常に既定値）。
+var passwordHashIterations = builder.Environment.IsDevelopment()
+    ? builder.Configuration.GetValue("Security:PasswordHashIterations", Pbkdf2Sha256PasswordHasher.DefaultIterations)
+    : Pbkdf2Sha256PasswordHasher.DefaultIterations;
+if (passwordHashIterations < 1)
+{
+    passwordHashIterations = Pbkdf2Sha256PasswordHasher.DefaultIterations;
+}
+
 builder.Services.AddInfrastructure(
     ResolveDb("MainDb", "Data Source=main.db"),
     ResolveDirectory("Database:FilesDirectory", "files"),
     ResolveDb("OperationLogDb", "Data Source=ope.db"),
-    filesDbMmapSizeBytes);
+    filesDbMmapSizeBytes,
+    passwordHashIterations);
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<RequestLogger>();

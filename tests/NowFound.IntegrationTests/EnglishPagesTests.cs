@@ -3,11 +3,9 @@
 namespace NowFound.IntegrationTests;
 
 /// <summary>英語で表示したとき、どの画面にも日本語（翻訳漏れ）が残らない。</summary>
-public sealed partial class EnglishPagesTests : IDisposable
+public sealed partial class EnglishPagesTests(SharedAdminAppFixture fixture) : IClassFixture<SharedAdminAppFixture>
 {
-    private readonly WebAppFactory _factory = new();
-
-    public void Dispose() => _factory.Dispose();
+    private readonly WebAppFactory _factory = fixture.Factory;
 
     [GeneratedRegex("[\u3040-\u30ff\u4e00-\u9fff]+")]
     private static partial Regex JapaneseRegex();
@@ -27,8 +25,7 @@ public sealed partial class EnglishPagesTests : IDisposable
     [MemberData(nameof(AdminPages))]
     public async Task AdminPage_InEnglish_HasNoJapaneseText(string url)
     {
-        var client = _factory.CreateBrowserLikeClient();
-        await client.LoginAsAdminAsync();
+        var client = await fixture.CreateAdminClientAsync();
         await client.SetLanguageAsync("en");
 
         var response = await client.GetAsync(url, TestContext.Current.CancellationToken);
@@ -47,8 +44,7 @@ public sealed partial class EnglishPagesTests : IDisposable
     [Fact]
     public async Task FileKinds_SavedUnchangedInEnglish_StayBuiltIn_AndAreTranslatedBackToJapanese()
     {
-        var client = _factory.CreateBrowserLikeClient();
-        await client.LoginAsAdminAsync();
+        var client = await fixture.CreateAdminClientAsync();
         await client.SetLanguageAsync("en");
 
         var editor = await client.GetStringAsync("/Settings/FileKinds", TestContext.Current.CancellationToken);
@@ -80,8 +76,7 @@ public sealed partial class EnglishPagesTests : IDisposable
     [Fact]
     public async Task Logs_InEnglish_TranslateOperationDetails_ForTheAdminsLanguage()
     {
-        var client = _factory.CreateBrowserLikeClient();
-        await client.LoginAsAdminAsync();
+        var client = await fixture.CreateAdminClientAsync();
         await client.PostFormAsync("/Users/Create", "/Users/Create", [new("Email", "x@example.com"), new("Password", "Passw0rd!")]);
         await client.SetLanguageAsync("en");
 

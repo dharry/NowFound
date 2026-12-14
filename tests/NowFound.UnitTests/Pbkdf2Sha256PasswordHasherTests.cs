@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Identity;
+﻿using Microsoft.AspNetCore.Identity;
 using NowFound.Infrastructure.Identity;
 
 namespace NowFound.UnitTests;
@@ -49,5 +49,43 @@ public class Pbkdf2Sha256PasswordHasherTests
         var hash = $"1000.{Convert.ToBase64String(salt)}.{Convert.ToBase64String(key)}";
 
         Assert.Equal(PasswordVerificationResult.SuccessRehashNeeded, _hasher.VerifyHashedPassword(_user, hash, "pw"));
+    }
+
+    [Fact]
+    public void Hash_UsesTheConfiguredIterations()
+    {
+        var hash = new Pbkdf2Sha256PasswordHasher(1000).HashPassword(_user, "password123!");
+
+        Assert.StartsWith("1000.", hash);
+    }
+
+    [Fact]
+    public void Hash_DefaultIterations_IsTheProductionValue()
+    {
+        Assert.StartsWith($"{Pbkdf2Sha256PasswordHasher.DefaultIterations}.", _hasher.HashPassword(_user, "password123!"));
+    }
+
+    [Fact]
+    public void Verify_HashWithFewerIterationsThanConfigured_NeedsRehash()
+    {
+        var weak = new Pbkdf2Sha256PasswordHasher(1000).HashPassword(_user, "password123!");
+
+        Assert.Equal(PasswordVerificationResult.SuccessRehashNeeded, _hasher.VerifyHashedPassword(_user, weak, "password123!"));
+    }
+
+    [Fact]
+    public void Verify_HashWithMoreIterationsThanConfigured_Succeeds()
+    {
+        var strong = _hasher.HashPassword(_user, "password123!");
+
+        Assert.Equal(PasswordVerificationResult.Success, new Pbkdf2Sha256PasswordHasher(1000).VerifyHashedPassword(_user, strong, "password123!"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Constructor_NonPositiveIterations_Throws(int iterations)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Pbkdf2Sha256PasswordHasher(iterations));
     }
 }

@@ -1,20 +1,26 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using Microsoft.AspNetCore.Identity;
 
 namespace NowFound.Infrastructure.Identity;
 
 /// <summary>PBKDF2-SHA256（ランダムソルト）によるパスワードハッシュ。検証は定数時間比較。</summary>
-public class Pbkdf2Sha256PasswordHasher : IPasswordHasher<AppUser>
+public class Pbkdf2Sha256PasswordHasher(int iterations = Pbkdf2Sha256PasswordHasher.DefaultIterations) : IPasswordHasher<AppUser>
 {
+    /// <summary>本番で使う反復回数。</summary>
+    public const int DefaultIterations = 210_000;
+
     private const int SaltSize = 16;
     private const int KeySize = 32;
-    private const int Iterations = 210_000;
+
+    private readonly int _iterations = iterations > 0
+        ? iterations
+        : throw new ArgumentOutOfRangeException(nameof(iterations), "反復回数は 1 以上にしてください。");
 
     public string HashPassword(AppUser user, string password)
     {
         var salt = RandomNumberGenerator.GetBytes(SaltSize);
-        var key = Rfc2898DeriveBytes.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA256, KeySize);
-        return $"{Iterations}.{Convert.ToBase64String(salt)}.{Convert.ToBase64String(key)}";
+        var key = Rfc2898DeriveBytes.Pbkdf2(password, salt, _iterations, HashAlgorithmName.SHA256, KeySize);
+        return $"{_iterations}.{Convert.ToBase64String(salt)}.{Convert.ToBase64String(key)}";
     }
 
     public PasswordVerificationResult VerifyHashedPassword(AppUser user, string hashedPassword, string providedPassword)
@@ -35,7 +41,7 @@ public class Pbkdf2Sha256PasswordHasher : IPasswordHasher<AppUser>
                 return PasswordVerificationResult.Failed;
             }
 
-            return iterations < Iterations
+            return iterations < _iterations
                 ? PasswordVerificationResult.SuccessRehashNeeded
                 : PasswordVerificationResult.Success;
         }

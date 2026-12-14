@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Identity;
+﻿using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NowFound.Infrastructure;
@@ -33,25 +33,50 @@ public sealed class TestHost : IAsyncDisposable
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddInfrastructure($"Data Source={_dbPath}", _filesDir, $"Data Source={_opeDbPath}");
+        services.AddInfrastructure($"Data Source={_dbPath}", _filesDir, $"Data Source={_opeDbPath}", passwordHashIterations: 1000);
         Services = services.BuildServiceProvider();
     }
 
+    // マイグレーションと初期データ投入は毎回同じ結果になるので、プロセスで 1 回だけ行い、各テストはそのファイルをコピーして使う。
+    private static readonly Lazy<Task<(string Main, string Ope)>> SeededTemplate = new(() => Task.Run(() => BuildTemplateAsync(seed: true)));
+    private static readonly Lazy<Task<(string Main, string Ope)>> EmptyTemplate = new(() => Task.Run(() => BuildTemplateAsync(seed: false)));
+
     public static async Task<TestHost> CreateAsync(bool seed = true)
     {
+        var (main, ope) = await (seed ? SeededTemplate : EmptyTemplate).Value;
         var host = new TestHost();
-        await using var scope = host.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
-        await scope.ServiceProvider.GetRequiredService<OperationLogDbContext>().Database.MigrateAsync();
-        if (seed)
+        File.Copy(main, host._dbPath);
+        File.Copy(ope, host._opeDbPath);
+        return host;
+    }
+
+    /// <summary>マイグレーション済み（<paramref name="seed"/> なら初期データ投入済み）の DB を作り、そのファイルの場所を返す。ファイルはプロセス終了時に消す。</summary>
+    private static async Task<(string Main, string Ope)> BuildTemplateAsync(bool seed)
+    {
+        var host = new TestHost();
+        await using (var scope = host.Services.CreateAsyncScope())
         {
-            await DataSeeder.SeedAsync(
-                scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>(),
-                scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>());
-            await DataSeeder.SeedDefaultGroupAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
+            await scope.ServiceProvider.GetRequiredService<OperationLogDbContext>().Database.MigrateAsync();
+            if (seed)
+            {
+                await DataSeeder.SeedAsync(
+                    scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>(),
+                    scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>());
+                await DataSeeder.SeedDefaultGroupAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+            }
         }
 
-        return host;
+        // 接続を閉じて WAL をメインのファイルへ書き戻してから、コピー元にする。
+        await host.Services.DisposeAsync();
+        SqliteTestCleanup.ReleasePool(host._dbPath);
+        SqliteTestCleanup.ReleasePool(host._opeDbPath);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            SqliteTestCleanup.DeleteDatabase(host._dbPath);
+            SqliteTestCleanup.DeleteDatabase(host._opeDbPath);
+        };
+        return (host._dbPath, host._opeDbPath);
     }
 
     public async ValueTask DisposeAsync()

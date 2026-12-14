@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Identity;
+﻿using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -24,9 +24,11 @@ public static class DependencyInjection
 
     /// <param name="filesDirectory">検索対象フォルダごとの DB（folder-{Id}.db）を置くディレクトリ。</param>
     /// <param name="filesDbMmapSizeBytes">フォルダごとの DB の接続に設定する mmap_size（バイト）。0 で無効。</param>
+    /// <param name="passwordHashIterations">PBKDF2 の反復回数。テストの高速化用で、本番は既定値のままにする。</param>
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services, string mainDbConnectionString, string filesDirectory = "files",
-        string operationLogDbConnectionString = "Data Source=ope.db", long filesDbMmapSizeBytes = DefaultFilesDbMmapSizeBytes)
+        string operationLogDbConnectionString = "Data Source=ope.db", long filesDbMmapSizeBytes = DefaultFilesDbMmapSizeBytes,
+        int passwordHashIterations = Pbkdf2Sha256PasswordHasher.DefaultIterations)
     {
         services.AddSingleton<SqlitePragmaInterceptor>();
 
@@ -78,7 +80,7 @@ public static class DependencyInjection
             return new OptionsWrapper<IdentityOptions>(options);
         });
 
-        services.AddScoped<IPasswordHasher<AppUser>, Pbkdf2Sha256PasswordHasher>();
+        services.AddSingleton<IPasswordHasher<AppUser>>(new Pbkdf2Sha256PasswordHasher(passwordHashIterations));
         services.AddScoped<IUserAdminService, UserAdminService>();
         services.AddScoped<IActiveDirectorySettingsService, ActiveDirectorySettingsService>();
         services.AddSingleton<IDirectoryAuthenticator, LdapDirectoryAuthenticator>();
