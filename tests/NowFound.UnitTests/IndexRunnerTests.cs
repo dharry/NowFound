@@ -222,6 +222,49 @@ public sealed class IndexRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task DatabaseOfAFolderAddedAfterTheListWasLoaded_IsKept()
+    {
+        Write(1, "a.txt");
+        Write(2, "b.txt");
+        await Runner().RunAsync([Folder(1), Folder(2)], [], full: false, ct: Ct);
+
+        // 開始時の一覧にはフォルダ 2 がないが、最新の main.db にはある（実行中に追加され、別の Indexer が収集済み）。
+        var result = await Runner().RunAsync(
+            [Folder(1)], [1], full: false, ct: Ct, loadCurrentFolderIds: _ => Task.FromResult<IReadOnlyCollection<int>>([1, 2]));
+
+        Assert.Empty(result.RemovedDatabases);
+        Assert.True(_factory.Exists(2));
+    }
+
+    [Fact]
+    public async Task DatabaseOfADeletedFolder_IsKept_WhenTheLatestDefinitionCannotBeRead()
+    {
+        Write(1, "a.txt");
+        Write(2, "b.txt");
+        await Runner().RunAsync([Folder(1), Folder(2)], [], full: false, ct: Ct);
+
+        var result = await Runner().RunAsync(
+            [Folder(1)], [1], full: false, ct: Ct, loadCurrentFolderIds: _ => throw new IOException("main.db is locked"));
+
+        Assert.Empty(result.RemovedDatabases);
+        Assert.True(_factory.Exists(2));
+    }
+
+    [Fact]
+    public async Task DatabaseOfAReallyDeletedFolder_IsRemoved_WhenTheLatestDefinitionConfirmsIt()
+    {
+        Write(1, "a.txt");
+        Write(2, "b.txt");
+        await Runner().RunAsync([Folder(1), Folder(2)], [], full: false, ct: Ct);
+
+        var result = await Runner().RunAsync(
+            [Folder(1)], [1], full: false, ct: Ct, loadCurrentFolderIds: _ => Task.FromResult<IReadOnlyCollection<int>>([1]));
+
+        Assert.Equal([2], result.RemovedDatabases);
+        Assert.False(_factory.Exists(2));
+    }
+
+    [Fact]
     public async Task DatabaseOfADeletedFolder_ThatAnotherIndexerIsProcessing_IsKept()
     {
         Write(1, "a.txt");

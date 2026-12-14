@@ -82,7 +82,8 @@ try
         onlyFolders,
         options.Full,
         folder => Console.WriteLine(Describe(folder)),
-        cts.Token);
+        cts.Token,
+        async token => [.. (await IndexSynchronizer.LoadTargetsAsync(mainDb, token)).Select(t => t.SearchFolderId)]);
 
     foreach (var id in result.RemovedDatabases)
     {
