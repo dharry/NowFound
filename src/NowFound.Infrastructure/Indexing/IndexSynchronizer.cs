@@ -147,6 +147,13 @@ public class IndexSynchronizer(FileScanner scanner, int batchSize = 5000, TimeSp
             // フォルダ切り替え時の確定処理: 今回走査されなかった（削除された）直下のエントリを削除する。
             async Task RemoveGoneEntriesAsync(string folderPath, Dictionary<string, ExistingFileEntry> files)
             {
+                // フォルダ自体を読み取れなかった場合（直下を列挙できていない）は、未照合の行を「削除された」とみなさない。
+                if (failedPaths.Contains(folderPath)
+                    || failedPaths.Contains(folderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)))
+                {
+                    return;
+                }
+
                 foreach (var (name, oldEntry) in files)
                 {
                     if (!failedPaths.Contains(FilePaths.Combine(folderPath, name)))
