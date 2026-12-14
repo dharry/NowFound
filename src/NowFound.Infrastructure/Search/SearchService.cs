@@ -8,6 +8,7 @@ using NowFound.Application.Search;
 using NowFound.Application.Settings;
 using NowFound.Domain.Entities;
 using NowFound.Infrastructure.Data;
+using NowFound.Infrastructure.Indexing;
 
 namespace NowFound.Infrastructure.Search;
 
@@ -31,12 +32,14 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
     public async Task<IReadOnlyList<SubFolder>> GetSubFoldersAsync(
         string userId, bool isAdmin, int folderId, string? parentPath, CancellationToken ct = default)
     {
-        var root = await AccessibleFolders(userId, isAdmin).Where(f => f.Id == folderId)
-            .Select(f => f.Path).SingleOrDefaultAsync(ct);
-        if (root is null)
+        var folder = (await ToAllowedFoldersAsync(AccessibleFolders(userId, isAdmin).Where(f => f.Id == folderId), ct))
+            .SingleOrDefault();
+        if (folder is null)
         {
             return [];
         }
+
+        var root = folder.Path;
 
         var parent = string.IsNullOrEmpty(parentPath) ? root : parentPath;
         if (!IsUnderRoot(root, parent))
@@ -46,7 +49,7 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
 
         // まだ収集されていない（DB がない）フォルダは、サブフォルダなし。
         using var filesDb = files.OpenForRead(folderId);
-        if (filesDb is null)
+        if (filesDb is null || IsStale(filesDb, folder.SettingsHash))
         {
             return [];
         }
@@ -61,7 +64,33 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
         return [.. names.Select(name => new SubFolder(name, FilePaths.Combine(parent, name)))];
     }
 
-    private sealed record AllowedFolder(int Id, string Path, bool IsShared, string? ShareName, string Name);
+    /// <param name="SettingsHash">現在のフォルダ定義（パス・隠し除外・除外パターン）から求めた、収集設定のハッシュ。</param>
+    private sealed record AllowedFolder(int Id, string Path, bool IsShared, string? ShareName, string Name, string SettingsHash);
+
+    /// <summary>フォルダ定義を、収集設定のハッシュ付きの <see cref="AllowedFolder"/> にする。</summary>
+    private static async Task<List<AllowedFolder>> ToAllowedFoldersAsync(IQueryable<SearchFolder> folders, CancellationToken ct)
+    {
+        var rows = await folders
+            .Select(f => new
+            {
+                f.Id, f.Path, f.IsShared, f.ShareName, f.Name, f.ExcludeHidden,
+                Patterns = f.ExcludePatterns.Select(p => p.Pattern).ToList(),
+            })
+            .ToListAsync(ct);
+        return [.. rows.Select(r => new AllowedFolder(
+            r.Id, r.Path, r.IsShared, r.ShareName, r.Name,
+            IndexSynchronizer.ComputeSettingsHash(new IndexTarget(r.Id, r.Path, r.ExcludeHidden, r.Patterns))))];
+    }
+
+    /// <summary>
+    /// DB の収集設定が現在のフォルダ定義と食い違うか（パスや除外条件の変更後、まだ再収集に成功していない）。
+    /// 食い違う索引は旧パスの内容なので、検索・ツリー・出力には使わない。収集状態がない DB は判定できないため古いとしない。
+    /// </summary>
+    private static bool IsStale(FilesDbContext filesDb, string expectedHash)
+    {
+        var stored = filesDb.IndexStates.AsNoTracking().Select(s => s.SettingsHash).FirstOrDefault();
+        return stored is not null && stored != expectedHash;
+    }
 
     /// <summary>
     /// 条件を適用した問い合わせ。
@@ -88,10 +117,8 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
     /// </summary>
     private async Task<(OpenedQuery? Opened, bool NotIndexed)> BuildQueryAsync(SearchRequest request, CancellationToken ct)
     {
-        var folder = await AccessibleFolders(request.UserId, request.IsAdmin)
-            .Where(f => f.Id == request.FolderId)
-            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName, f.Name))
-            .SingleOrDefaultAsync(ct);
+        var folder = (await ToAllowedFoldersAsync(
+            AccessibleFolders(request.UserId, request.IsAdmin).Where(f => f.Id == request.FolderId), ct)).SingleOrDefault();
         if (folder is null || (!string.IsNullOrEmpty(request.FolderPath) && !IsUnderRoot(folder.Path, request.FolderPath)))
         {
             return (null, false);
@@ -111,6 +138,12 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
 
         try
         {
+            if (IsStale(filesDb, folder.SettingsHash))
+            {
+                filesDb.Dispose();
+                return (null, true);
+            }
+
             return (new OpenedQuery(BuildPrepared(filesDb, request), folder, filesDb), false);
         }
         catch
@@ -409,10 +442,8 @@ public class SearchService(AppDbContext mainDb, IFilesDbFactory files, IAdminSet
             return null;
         }
 
-        return await AccessibleFolders(request.UserId, request.IsAdmin)
-            .OrderBy(f => f.Name).ThenBy(f => f.Id)
-            .Select(f => new AllowedFolder(f.Id, f.Path, f.IsShared, f.ShareName, f.Name))
-            .ToListAsync(ct);
+        return await ToAllowedFoldersAsync(
+            AccessibleFolders(request.UserId, request.IsAdmin).OrderBy(f => f.Name).ThenBy(f => f.Id), ct);
     }
 
     /// <summary>横断検索では特定フォルダ配下の絞り込みはしない（フォルダを指定しないため）。</summary>
