@@ -222,55 +222,10 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
             batch.Errors.Add((path, ex));
         }
 
-        if (cache is not null && cache.TryGetUnchanged(dir.FullName, dir.LastWriteTimeUtc, out var knownSubdirectories))
-        {
-            foreach (var path in knownSubdirectories)
-            {
-                try
-                {
-                    var sub = new DirectoryInfo(path);
-                    if (!sub.Exists)
-                    {
-                        continue;
-                    }
-
-                    // 親を読み直さなくても、サブディレクトリ自身の時刻は更新して返す。
-                    // （サブ直下のファイル追加などで時刻が変わっていると、次回以降も毎回再走査になってしまう）
-                    Add(new ScannedEntry(
-                        sub.Name, dir.FullName, sub.FullName, true, null, string.Empty, Owner: null,
-                        sub.LastWriteTimeUtc, sub.CreationTimeUtc));
-
-                    // シンボリックリンク等によるループを避けるため、リンク先は辿らない。
-                    if (sub.LinkTarget is null)
-                    {
-                        subdirectories.Add(sub);
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    Skip(path, ex);
-                }
-            }
-
-            // ハイブリッド差分スキャン: ディレクトリの mtime が一致していても、直下ファイルの上書き編集（mtime/size変更）を検知するため直下ファイルのみ走査する
-            IEnumerable<FileInfo> files;
-            try
-            {
-                files = dir.EnumerateFiles("*", _enumerationOptions);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Skip(dir.FullName, ex);
-                return batch;
-            }
-
-            foreach (var file in files)
-            {
-                AddEntry(file);
-            }
-
-            return batch;
-        }
+        // 更新日時が前回と同じフォルダは、読み直しを省いたものとして記録する（削除と誤認しないための保護に使う）。
+        // 直下は毎回列挙し直す。サブフォルダの隠し属性や名前の除外は、親フォルダの更新日時に表れないため、
+        // 既知の一覧を使い回すと、除外へ変わったフォルダが残り、除外が外れたフォルダを見つけられない。
+        cache?.TryGetUnchanged(dir.FullName, dir.LastWriteTimeUtc, out _);
 
         IEnumerable<FileSystemInfo> children;
         try
