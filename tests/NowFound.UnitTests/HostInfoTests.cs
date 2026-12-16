@@ -244,4 +244,69 @@ public class HostInfoTests
             Assert.False(t.FromStatistics);
         });
     }
+
+    private static async Task SeedScanAsync(TestHost host, int folderId, DateTime lastScan)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = await host.FilesFactory.OpenForWriteAsync(folderId, ct);
+        db.IndexStates.Add(new NowFound.Domain.Entities.IndexState
+        {
+            SearchFolderId = folderId, SettingsHash = "h", LastScanUtc = lastScan, LastFullScanUtc = lastScan,
+        });
+        await db.SaveChangesAsync(ct);
+    }
+
+    [Fact]
+    public async Task GetFilesUpdated_Admin_ReturnsLatestScanAcrossAllFolders()
+    {
+        await using var host = await TestHost.CreateAsync();
+        var first = await AddFolderAsync(host, "First");
+        var second = await AddFolderAsync(host, "Second");
+        var older = new DateTime(2026, 10, 1, 1, 0, 0, DateTimeKind.Utc);
+        var newer = new DateTime(2026, 10, 5, 2, 30, 0, DateTimeKind.Utc);
+        await SeedScanAsync(host, first, older);
+        await SeedScanAsync(host, second, newer);
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<IHostInfoService>();
+
+        Assert.Equal(newer, await service.GetFilesUpdatedAsync("any", isAdmin: true, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task GetFilesUpdated_NeverIndexed_ReturnsNull()
+    {
+        await using var host = await TestHost.CreateAsync();
+        await AddFolderAsync(host, "First");
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<IHostInfoService>();
+
+        Assert.Null(await service.GetFilesUpdatedAsync("any", isAdmin: true, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task GetFilesUpdated_User_OnlyConsidersFoldersAssignedThroughGroups()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await TestHost.CreateAsync();
+        var assigned = await AddFolderAsync(host, "Assigned");
+        var other = await AddFolderAsync(host, "Other");
+        var assignedScan = new DateTime(2026, 10, 1, 1, 0, 0, DateTimeKind.Utc);
+        await SeedScanAsync(host, assigned, assignedScan);
+        await SeedScanAsync(host, other, new DateTime(2026, 10, 9, 1, 0, 0, DateTimeKind.Utc));
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var main = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var memberId = await main.Users.Select(u => u.Id).SingleAsync(ct);
+        var group = new NowFound.Domain.Entities.Group { Name = "G" };
+        group.GroupSearchFolders.Add(new NowFound.Domain.Entities.GroupSearchFolder { SearchFolderId = assigned });
+        group.UserGroups.Add(new NowFound.Domain.Entities.UserGroup { UserId = memberId });
+        main.Groups.Add(group);
+        await main.SaveChangesAsync(ct);
+        var service = scope.ServiceProvider.GetRequiredService<IHostInfoService>();
+
+        Assert.Equal(assignedScan, await service.GetFilesUpdatedAsync(memberId, isAdmin: false, ct));
+        Assert.Null(await service.GetFilesUpdatedAsync("outsider", isAdmin: false, ct));
+    }
 }

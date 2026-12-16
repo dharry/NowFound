@@ -29,6 +29,33 @@ public sealed class HostInfoService(AppDbContext mainDb, OperationLogDbContext o
         return new HostInfo(CollectHost(), CollectRuntime(), databases);
     }
 
+    public async Task<DateTime?> GetFilesUpdatedAsync(string userId, bool isAdmin, CancellationToken ct = default)
+    {
+        var folders = isAdmin
+            ? mainDb.SearchFolders.AsNoTracking()
+            : mainDb.SearchFolders.AsNoTracking().Where(f =>
+                f.GroupSearchFolders.Any(gs => gs.Group!.UserGroups.Any(ug => ug.UserId == userId)));
+        var folderIds = await folders.Select(f => f.Id).ToListAsync(ct);
+
+        DateTime? latest = null;
+        foreach (var id in folderIds)
+        {
+            using var db = files.OpenForRead(id);
+            if (db is null)
+            {
+                continue;
+            }
+
+            var scanned = await db.IndexStates.AsNoTracking().MaxAsync(s => (DateTime?)s.LastScanUtc, ct);
+            if (scanned is { } value && (latest is null || value > latest))
+            {
+                latest = value;
+            }
+        }
+
+        return latest;
+    }
+
     public static HostSummary CollectHost() => new(
         Environment.MachineName,
         RuntimeInformation.OSDescription,

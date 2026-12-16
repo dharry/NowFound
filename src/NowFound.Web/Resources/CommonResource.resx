@@ -51,11 +51,8 @@
   <data name="List.SortBy" xml:space="preserve">
     <value>「{0}」で並べ替え</value>
   </data>
-  <data name="Footer.NeverUpdated" xml:space="preserve">
-    <value>未実行</value>
-  </data>
   <data name="Footer.Text" xml:space="preserve">
-    <value>Powered by NowFound（稼働ホスト: {0} / ファイル情報の更新: {1}）</value>
+    <value>Powered by NowFound v{0}（稼働ホスト: {1}）</value>
   </data>
   <data name="Nav.Folders" xml:space="preserve">
     <value>検索対象フォルダ</value>

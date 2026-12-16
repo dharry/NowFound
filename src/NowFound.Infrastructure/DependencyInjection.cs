@@ -95,7 +95,6 @@ public static class DependencyInjection
         services.AddScoped<IHostInfoService, HostInfoService>();
         services.AddMemoryCache();
         services.AddSingleton<IAccountStatusCache, MemoryAccountStatusCache>();
-        services.AddScoped<IFooterInfoService, FooterInfoService>();
         return services;
     }
 }

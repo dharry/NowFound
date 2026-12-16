@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NowFound.Domain.Entities;
 using NowFound.Infrastructure.Data;
+using NowFound.Web;
 
 namespace NowFound.IntegrationTests;
 
@@ -112,10 +113,27 @@ public sealed class InformationTests : IDisposable
         Assert.DoesNotContain("files.db", html);
         Assert.Contains(Environment.Version.ToString(), html);
         Assert.DoesNotContain($"({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})", html);
+        Assert.Contains("製品バージョン", html);
+        Assert.Contains(ProductInfo.Version, html);
     }
 
     [Fact]
-    public async Task Footer_ShowsMachineName_AndNeverUpdated_ForSignedInUsersOnly()
+    public void ProductVersion_MatchesRepositoryVersionFile()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        {
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(dir);
+        var expected = File.ReadAllText(Path.Combine(dir.FullName, "VERSION")).Trim();
+        Assert.Equal(expected, ProductInfo.Version);
+        Assert.Matches(@"^\d+\.\d+\.\d+", ProductInfo.Version);
+    }
+
+    [Fact]
+    public async Task Footer_ShowsVersionAndMachineName_ForSignedInUsersOnly()
     {
         var anonymous = _factory.CreateBrowserLikeClient();
         var login = await anonymous.GetStringAsync("/Account/Login", TestContext.Current.CancellationToken);
@@ -125,6 +143,13 @@ public sealed class InformationTests : IDisposable
         await admin.LoginAsAdminAsync();
         var home = await admin.GetStringAsync("/", TestContext.Current.CancellationToken);
 
-        Assert.Contains($"Powered by NowFound（稼働ホスト: {Environment.MachineName} / ファイル情報の更新: 未実行）", home);
+        Assert.Contains($"Powered by NowFound v{ProductInfo.Version}（稼働ホスト: {Environment.MachineName}）", home);
+        Assert.DoesNotContain("ファイル情報の更新", home);
+        Assert.DoesNotContain(ProductInfo.Author, home);
+
+        // 製作者とファイル情報の最終更新は「情報」画面の製品欄に出す。
+        var information = await admin.GetStringAsync("/Information", TestContext.Current.CancellationToken);
+        Assert.Contains(ProductInfo.Author, information);
+        Assert.Contains("ファイル情報の最終更新", information);
     }
 }

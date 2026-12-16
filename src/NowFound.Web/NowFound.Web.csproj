@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Resources/*.resx（言語を付けないもの）は日本語。*.en.resx が英語。 -->
     <NeutralLanguage>ja</NeutralLanguage>
+    <!-- 製品バージョンはリポジトリ直下の VERSION から取る（installer と同じ元）。 -->
+    <InformationalVersion Condition="Exists('$(MSBuildThisFileDirectory)../../VERSION')">$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../VERSION').Trim())</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,7 +17,7 @@
     </PackageReference>
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
-    <PackageReference Include="NLog.Extensions.Logging" Version="6.2.2" />
+    <PackageReference Include="NLog.Extensions.Logging" Version="6.3.0" />
   </ItemGroup>
 
   <ItemGroup>

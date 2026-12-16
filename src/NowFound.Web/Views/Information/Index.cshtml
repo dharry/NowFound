@@ -10,6 +10,20 @@
 <h1>@L["Information.Title"]</h1>
 
 <div class="card">
+    <h2>@L["Information.Product"]</h2>
+    <table>
+        <tbody>
+            <tr><th scope="row">@L["Information.ProductVersion"]</th><td>@ProductInfo.Version</td></tr>
+            <tr><th scope="row">@L["Information.Author"]</th><td>@ProductInfo.Author</td></tr>
+            <tr>
+                <th scope="row">@L["Information.FilesUpdated"]</th>
+                <td>@(Model.FilesUpdatedUtc is { } utc ? DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) : L["Information.FilesNeverUpdated"].Value)</td>
+            </tr>
+        </tbody>
+    </table>
+</div>
+
+<div class="card section-gap">
     <h2>@L["Information.Host"]</h2>
     <table>
         <tbody>

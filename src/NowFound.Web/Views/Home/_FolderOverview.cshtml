@@ -19,9 +19,7 @@
                 <li>
                     <a href="@Url.Action("Index", "Home", Model.ToRouteValues(1, folderId: folder.Id, folderPath: ""))"
                        data-folder-id="@folder.Id" data-folder-path="">
-                        <span class="folder-name"><span class="file-icon" data-kind="@Model.FileKinds.Folder.Id" aria-hidden="true">@Model.FileKinds.Folder.Icon</span>@folder.Name</span>
-                        <span class="folder-path">@folder.Path</span>
-                    </a>
+                        <span class="folder-name"><span class="file-icon" data-kind="@Model.FileKinds.Folder.Id" aria-hidden="true">@Model.FileKinds.Folder.Icon</span>@folder.Name</span>                    </a>
                 </li>
             }
         </ul>

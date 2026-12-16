@@ -5,7 +5,6 @@
 @using NowFound.Web.Security
 @inject IStringLocalizer<CommonResource> L
 @inject IStringLocalizer<JsResource> JsL
-@inject NowFound.Application.Information.IFooterInfoService FooterInfo
 @{
     // JavaScript が使う文言（JsResource の全キー）は、現在の言語のものを JSON で埋め込む。
     var jsStrings = JsonSerializer.Serialize(JsL.GetAllStrings().ToDictionary(s => s.Name, s => s.Value));
@@ -77,13 +76,7 @@
         </nav>
         <main class="content">
             @RenderBody()
-            @{
-                var footer = await FooterInfo.GetAsync(Context.RequestAborted);
-                var updated = footer.FilesUpdatedUtc is { } utc
-                    ? DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
-                    : L["Footer.NeverUpdated"].Value;
-            }
-            <footer class="app-footer">@L["Footer.Text", footer.MachineName, updated]</footer>
+            <footer class="app-footer">@L["Footer.Text", ProductInfo.Version, Environment.MachineName]</footer>
         </main>
     </div>
 }

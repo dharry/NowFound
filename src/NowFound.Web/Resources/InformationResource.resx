@@ -57,6 +57,21 @@
   <data name="Information.Framework" xml:space="preserve">
     <value>稼働している .NET</value>
   </data>
+  <data name="Information.Product" xml:space="preserve">
+    <value>製品</value>
+  </data>
+  <data name="Information.ProductVersion" xml:space="preserve">
+    <value>製品バージョン</value>
+  </data>
+  <data name="Information.Author" xml:space="preserve">
+    <value>製作者</value>
+  </data>
+  <data name="Information.FilesUpdated" xml:space="preserve">
+    <value>ファイル情報の最終更新</value>
+  </data>
+  <data name="Information.FilesNeverUpdated" xml:space="preserve">
+    <value>未実行</value>
+  </data>
   <data name="Information.Host" xml:space="preserve">
     <value>ホスト</value>
   </data>

@@ -51,11 +51,8 @@
   <data name="List.SortBy" xml:space="preserve">
     <value>Sort by {0}</value>
   </data>
-  <data name="Footer.NeverUpdated" xml:space="preserve">
-    <value>not yet</value>
-  </data>
   <data name="Footer.Text" xml:space="preserve">
-    <value>Powered by NowFound (running: {0}, files updated: {1})</value>
+    <value>Powered by NowFound v{0} (running: {1})</value>
   </data>
   <data name="Nav.Folders" xml:space="preserve">
     <value>Search folders</value>

@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using NowFound.Application.Information;
@@ -14,6 +15,8 @@ public class InformationController(IHostInfoService hostInfo) : Controller
     {
         var basic = hostInfo.GetBasic();
         var details = User.IsInRole(AppRoles.Admin) ? await hostInfo.GetAsync(ct) : null;
-        return View(new InformationViewModel(basic.MachineName, basic.Runtime, details));
+        var isAdmin = User.IsInRole(AppRoles.Admin);
+        var updated = await hostInfo.GetFilesUpdatedAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, isAdmin, ct);
+        return View(new InformationViewModel(basic.MachineName, basic.Runtime, details, updated));
     }
 }

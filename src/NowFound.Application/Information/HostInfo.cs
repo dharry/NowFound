@@ -40,19 +40,16 @@ public sealed record HostInfo(HostSummary Host, RuntimeSummary Runtime, IReadOnl
 /// <summary>一般ユーザーにも見せてよい情報（コンピュータ名と .NET）。</summary>
 public sealed record BasicHostInfo(string MachineName, RuntimeSummary Runtime);
 
-/// <summary>フッターに出す情報。<paramref name="FilesUpdatedUtc"/> は Indexer が最後に走査を始めた時刻（まだ実行されていなければ <c>null</c>）。</summary>
-public sealed record FooterInfo(string MachineName, DateTime? FilesUpdatedUtc);
-
-public interface IFooterInfoService
-{
-    /// <summary>全ページで呼ばれるため、結果は短時間キャッシュする。</summary>
-    Task<FooterInfo> GetAsync(CancellationToken ct = default);
-}
-
 public interface IHostInfoService
 {
     /// <summary>コンピュータ名と .NET の情報だけ。DB には触れない。</summary>
     BasicHostInfo GetBasic();
+
+    /// <summary>
+    /// ファイル情報の最終更新（Indexer が最後に走査を始めた時刻）。そのユーザーに割り当てられた検索対象フォルダ
+    /// （管理者はすべて）の DB のうち、最も新しいもの 1 つ。まだ収集されていなければ <c>null</c>。
+    /// </summary>
+    Task<DateTime?> GetFilesUpdatedAsync(string userId, bool isAdmin, CancellationToken ct = default);
 
     /// <summary>ホスト・DB を含む全情報（管理者向け）。</summary>
     Task<HostInfo> GetAsync(CancellationToken ct = default);

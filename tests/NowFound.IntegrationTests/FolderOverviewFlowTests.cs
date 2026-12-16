@@ -55,6 +55,7 @@ public sealed class FolderOverviewFlowTests : IDisposable
         Assert.Contains("class=\"folder-overview\"", html);
         Assert.Contains("</span>Temp</span>", html);
         Assert.Contains("data-folder-id=\"1\"", html);
+        Assert.DoesNotContain("class=\"folder-path\"", html);
         Assert.DoesNotContain(Marker, html);
         Assert.DoesNotContain("class=\"results-toolbar\"", html);
         Assert.DoesNotContain("class=\"search-elapsed\"", html);
