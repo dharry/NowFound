@@ -1,6 +1,6 @@
 ﻿#define AppName "NowFound"
 #define DistDir "..\dist\NowFound"
-#define MainDb  "maib"
+#define MainDb  "main"
 #define MyAppVersion Trim(FileRead(FileOpen(SourcePath + "..\VERSION")))
 
 [Setup]
@@ -82,7 +82,10 @@ Filename: "https://localhost:5002/"; Description: "{cm:OpenBrowser}"; Flags: pos
 [Code]
 const
   ServiceName = '{#AppName}';
-  TaskName = '{#AppName}Indexer';
+  // Same names as register-indexer-task.ps1 (LegacyTaskName is the single task of older versions).
+  HourlyTaskName = 'NowFound Indexer (Hourly)';
+  DailyTaskName = 'NowFound Indexer (Daily Full)';
+  LegacyTaskName = 'NowFound Indexer';
 
 function PowerShellPath: String;
 begin
@@ -124,12 +127,32 @@ begin
   Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\' + ServiceName);
 end;
 
-function TaskExists: Boolean;
+function ScheduledTaskExists(const Name: String): Boolean;
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{sys}\schtasks.exe'), '/Query /TN "' + TaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)
+  Result := Exec(ExpandConstant('{sys}\schtasks.exe'), '/Query /TN "' + Name + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)
     and (Code = 0);
+end;
+
+// Any one of them is enough: registering only one of the two tasks (-HourlyOnly / -DailyOnly) is a valid setup.
+function TaskExists: Boolean;
+begin
+  Result := ScheduledTaskExists(HourlyTaskName) or ScheduledTaskExists(DailyTaskName) or ScheduledTaskExists(LegacyTaskName);
+end;
+
+// Stopping a task ends only its cmd.exe; the indexer (dotnet, a child process) keeps running and locks its files.
+function StopIndexerCommand: String;
+var
+  DllPath: String;
+begin
+  DllPath := ExpandConstant('{app}\indexer\NowFound.Indexer.dll');
+  StringChangeEx(DllPath, '''', '''''', True);
+  Result := 'Get-ScheduledTask -TaskName ''' + LegacyTaskName + '*'' -ErrorAction SilentlyContinue | Stop-ScheduledTask; ' +
+    'Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ''dotnet.exe'' -and $_.CommandLine -and ' +
+    '$_.CommandLine.IndexOf(''' + DllPath + ''', [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ' +
+    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; ' +
+    'Wait-Process -Id $_.ProcessId -Timeout 30 -ErrorAction SilentlyContinue }';
 end;
 
 function InitializeSetup: Boolean;
@@ -156,7 +179,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if Updating or ServiceExists then
   begin
-    RunPowerShell('-Command "Stop-ScheduledTask -TaskName ''' + TaskName + ''' -ErrorAction SilentlyContinue; ' +
+    RunPowerShell('-Command "' + StopIndexerCommand + '; ' +
       'Stop-Service -Name ''' + ServiceName + ''' -Force -ErrorAction SilentlyContinue"');
   end;
   Result := '';
