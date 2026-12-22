@@ -145,6 +145,7 @@ public sealed record IndexerOptions(
           - Specify the same main.db that the Web console uses with --main-db.
           - Only one {programName} runs against the same folder DB at a time. A folder whose DB is being processed by
             another instance is skipped (the other folders are still processed) and the exit code is 4.
+          - If a folder fails with an unexpected error, the other folders are still processed and the exit code is 3.
           - DBs of search folders that were deleted in the Web console are removed.
           - Ctrl+C interrupts safely (results gathered so far are kept).
           - Warnings and errors are written to the logs directory next to the executable.
@@ -153,7 +154,7 @@ public sealed record IndexerOptions(
           0  Success
           1  Invalid arguments, or main.db not found
           2  Interrupted by Ctrl+C
-          3  Terminated by an unexpected error
+          3  Terminated by an unexpected error, or some folders failed (takes precedence over 4)
           4  Some folders were skipped because another instance is processing the same folder DB
         """;
 

@@ -109,15 +109,23 @@ try
         logger.LogInformation("Done (rebuilt): {Entries} entries / kept {Preserved} existing entries", entries, preserved);
     }
 
+    // 失敗とスキップの両方があるときは、どちらも表示したうえで、失敗（3）を優先して返す。
+    if (result.AnyFailed)
+    {
+        var failed = string.Join(", ", result.Folders.Where(f => f.Status == FolderRunStatus.Failed).Select(f => f.Target.SearchFolderId));
+        logger.LogError("Finished with errors: search folder(s) {FolderIds} failed", failed);
+        Console.Error.WriteLine($"Failed search folder(s) {failed} (see the log in the logs directory for details). Exiting with code 3.");
+    }
+
     if (result.AnySkipped)
     {
         var skipped = result.Folders.Where(f => f.Status == FolderRunStatus.SkippedLocked).Select(f => f.Target.SearchFolderId);
         Console.Error.WriteLine(
-            $"Skipped search folder(s) {string.Join(", ", skipped)}: another {programName} is processing the same folder DB. Exiting with code 4.");
-        return 4;
+            $"Skipped search folder(s) {string.Join(", ", skipped)}: another {programName} is processing the same folder DB."
+            + (result.AnyFailed ? string.Empty : " Exiting with code 4."));
     }
 
-    return 0;
+    return result.AnyFailed ? 3 : result.AnySkipped ? 4 : 0;
 }
 catch (OperationCanceledException)
 {
@@ -144,6 +152,8 @@ static string Describe(FolderRunResult folder)
     {
         case FolderRunStatus.SkippedLocked:
             return $"  [skipped] {path}: another Indexer is processing this folder's DB";
+        case FolderRunStatus.Failed:
+            return $"  [failed] {path}: {folder.Error!.Message}";
         case FolderRunStatus.Rebuilt:
             var rebuild = folder.Rebuild!;
             return rebuild.RootMissing

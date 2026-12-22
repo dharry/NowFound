@@ -18,19 +18,27 @@ public enum FolderRunStatus
 
     /// <summary>別の Indexer が同じ DB を処理中のため、何もしなかった。</summary>
     SkippedLocked,
+
+    /// <summary>想定外のエラーで収集できなかった（ほかのフォルダの処理は続ける）。</summary>
+    Failed,
 }
 
 /// <param name="Sync">差分更新の結果（<see cref="FolderRunStatus.Synced"/> のとき）。</param>
 /// <param name="Rebuild">作り直しの結果（<see cref="FolderRunStatus.Rebuilt"/> のとき）。</param>
 /// <param name="FullScan">フル走査だったか（差分更新でも、初回・設定変更ではフル走査になる）。</param>
+/// <param name="Error">エラーの内容（<see cref="FolderRunStatus.Failed"/> のとき）。</param>
 public sealed record FolderRunResult(
-    IndexTarget Target, FolderRunStatus Status, SyncResult? Sync = null, RebuildResult? Rebuild = null, bool FullScan = false);
+    IndexTarget Target, FolderRunStatus Status, SyncResult? Sync = null, RebuildResult? Rebuild = null, bool FullScan = false,
+    Exception? Error = null);
 
 /// <param name="RemovedDatabases">main.db にないフォルダの DB として削除した、フォルダ Id。</param>
 public sealed record IndexRunResult(IReadOnlyList<FolderRunResult> Folders, IReadOnlyList<int> RemovedDatabases)
 {
     /// <summary>ロック中のため処理しなかったフォルダがあるか（終了コード 4）。</summary>
     public bool AnySkipped => Folders.Any(f => f.Status == FolderRunStatus.SkippedLocked);
+
+    /// <summary>エラーで収集できなかったフォルダがあるか（終了コード 3）。</summary>
+    public bool AnyFailed => Folders.Any(f => f.Status == FolderRunStatus.Failed);
 }
 
 /// <summary>
@@ -68,7 +76,18 @@ public sealed class IndexRunner(IFilesDbFactory factory, FileScanner scanner, IL
         foreach (var target in selected)
         {
             ct.ThrowIfCancellationRequested();
-            var result = await RunFolderAsync(target, full, ct);
+            FolderRunResult result;
+            try
+            {
+                result = await RunFolderAsync(target, full, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // フォルダごとに DB が別なので、1 つの失敗でほかのフォルダの更新まで止めない。
+                _logger.LogError(ex, "Search folder {FolderId} ({Path}) failed; continuing with the other folders.", target.SearchFolderId, target.Path);
+                result = new FolderRunResult(target, FolderRunStatus.Failed, Error: ex);
+            }
+
             results.Add(result);
             onFolderCompleted?.Invoke(result);
         }

@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using NowFound.Application.Indexing;
+using NowFound.Domain.Entities;
 using NowFound.Indexer;
 using NowFound.Infrastructure.Data;
 using NowFound.Infrastructure.Indexing;
@@ -179,6 +181,119 @@ public sealed class IndexRunnerTests : IDisposable
         Assert.True(result.AnySkipped);
         Assert.False(_factory.Exists(1));
         Assert.Equal(["b.txt"], await NamesAsync(2));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedFolder_IsReported_AndTheOtherFoldersAreStillProcessed(bool full)
+    {
+        Write(1, "a.txt");
+        Write(2, "b.txt");
+        Write(3, "c.txt");
+        IndexTarget[] targets = [Folder(1), Folder(2), Folder(3)];
+        await Runner().RunAsync(targets, [], full: false, ct: Ct);
+        Write(1, "a2.txt");
+        Write(2, "b2.txt");
+        Write(3, "c2.txt");
+        var completed = new List<FolderRunResult>();
+
+        var result = await new IndexRunner(_factory, new FailingScanner(2)).RunAsync(targets, [], full, completed.Add, Ct);
+
+        var succeeded = full ? FolderRunStatus.Rebuilt : FolderRunStatus.Synced;
+        Assert.Equal([succeeded, FolderRunStatus.Failed, succeeded], result.Folders.Select(f => f.Status));
+        Assert.Equal(result.Folders, completed);
+        Assert.True(result.AnyFailed);
+        Assert.Equal("scan failed", result.Folders[1].Error!.Message);
+        Assert.Equal(["a.txt", "a2.txt"], await NamesAsync(1));
+        Assert.Equal(["b.txt"], await NamesAsync(2)); // 失敗したフォルダは、以前の内容のまま検索できる。
+        Assert.Equal(["c.txt", "c2.txt"], await NamesAsync(3));
+
+        // ロックを残さないので、原因がなくなれば次の実行で収集できる。
+        var retry = await Runner().RunAsync(targets, [], full: false, ct: Ct);
+        Assert.False(retry.AnyFailed);
+        Assert.Equal(["b.txt", "b2.txt"], await NamesAsync(2));
+    }
+
+    [Fact]
+    public async Task CancelledDuringAFolder_StopsWithoutProcessingTheRest()
+    {
+        Write(1, "a.txt");
+        Write(2, "b.txt");
+        using var cts = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new IndexRunner(_factory, new CancellingScanner(cts))
+            .RunAsync([Folder(1), Folder(2)], [], full: false, ct: cts.Token));
+
+        Assert.Empty(_factory.ExistingFolderIds());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealProcess_WithAFailedFolder_CollectsTheOthersAndExitsWithCode3(bool alsoLocked)
+    {
+        var dll = typeof(IndexerOptions).Assembly.Location;
+        Assert.SkipUnless(
+            File.Exists(Path.ChangeExtension(dll, ".runtimeconfig.json")),
+            "The indexer's runtime configuration is not in the test output.");
+
+        var mainDb = Path.Combine(_root, "main.db");
+        await using (var main = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite($"Data Source={mainDb};Pooling=False").Options))
+        {
+            await main.Database.MigrateAsync(Ct);
+            foreach (var id in new[] { 1, 2, 3 })
+            {
+                Write(id, $"file{id}.txt");
+                main.SearchFolders.Add(new SearchFolder { Id = id, Name = $"F{id}", Path = Folder(id).Path });
+            }
+
+            await main.SaveChangesAsync(Ct);
+        }
+
+        // フォルダ 1 の DB が壊れている。
+        Directory.CreateDirectory(_filesDir);
+        await File.WriteAllTextAsync(_factory.PathFor(1), new string('x', 8192), Ct);
+        using var held = alsoLocked ? IndexerLock.TryAcquire(_factory.PathFor(3)) : null;
+
+        using var process = Process.Start(new ProcessStartInfo("dotnet", $"\"{dll}\" --main-db \"{mainDb}\" --files-dir \"{_filesDir}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            WorkingDirectory = _root,
+        })!;
+        var stderrTask = process.StandardError.ReadToEndAsync(Ct);
+        var stdout = await process.StandardOutput.ReadToEndAsync(Ct);
+        var stderr = await stderrTask;
+        Assert.True(process.WaitForExit(30_000), "プロセスが終了しない");
+
+        Assert.Equal(3, process.ExitCode);
+        Assert.Contains("[failed]", stdout);
+        Assert.Contains("Failed search folder(s) 1 ", stderr);
+        Assert.Equal(["file2.txt"], await NamesAsync(2));
+        Assert.Equal(alsoLocked, stderr.Contains("Skipped search folder(s) 3"));
+        Assert.Equal(!alsoLocked, _factory.Exists(3));
+    }
+
+    private sealed class FailingScanner(int failingFolderId) : FileScanner
+    {
+        public override IEnumerable<ScannedEntry> Scan(
+            IndexTarget target, IScanCache? cache = null, Action<string, Exception>? onError = null, bool includeOwners = false) =>
+            target.SearchFolderId == failingFolderId
+                ? throw new InvalidOperationException("scan failed")
+                : base.Scan(target, cache, onError, includeOwners);
+    }
+
+    private sealed class CancellingScanner(CancellationTokenSource cts) : FileScanner
+    {
+        public override IEnumerable<ScannedEntry> Scan(
+            IndexTarget target, IScanCache? cache = null, Action<string, Exception>? onError = null, bool includeOwners = false)
+        {
+            cts.Cancel();
+            return base.Scan(target, cache, onError, includeOwners);
+        }
     }
 
     [Fact]
