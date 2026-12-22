@@ -211,26 +211,44 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
         List<DirectoryInfo> subdirectories)
     {
         var batch = new DirectoryBatch([], []);
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
 
-        void Add(ScannedEntry entry) => batch.Entries.Add(includeOwners
-            ? entry with { Owner = GetOwner(entry.FullPath, entry.IsDirectory), OwnerResolved = true }
-            : entry);
+        void Add(ScannedEntry entry)
+        {
+            var fullPath = FilePaths.ToStorable(entry.FullPath);
+            var replaced = !string.Equals(fullPath, entry.FullPath, StringComparison.Ordinal);
+
+            // パスを保存時の表記に置き換えると実際のファイルを開けなくなるため、その場合は先にオーナーを取得しておく。
+            if (includeOwners || replaced)
+            {
+                entry = entry with { Owner = GetOwner(entry.FullPath, entry.IsDirectory), OwnerResolved = true };
+            }
+
+            batch.Entries.Add(replaced
+                ? entry with
+                {
+                    Name = FilePaths.ToStorable(entry.Name),
+                    FolderPath = FilePaths.ToStorable(entry.FolderPath),
+                    FullPath = fullPath,
+                }
+                : entry);
+        }
 
         void Skip(string path, Exception ex)
         {
             LogSkipped(path, ex);
-            batch.Errors.Add((path, ex));
+            batch.Errors.Add((FilePaths.ToStorable(path), ex));
         }
 
         // 更新日時が前回と同じフォルダは、読み直しを省いたものとして記録する（削除と誤認しないための保護に使う）。
         // 直下は毎回列挙し直す。サブフォルダの隠し属性や名前の除外は、親フォルダの更新日時に表れないため、
         // 既知の一覧を使い回すと、除外へ変わったフォルダが残り、除外が外れたフォルダを見つけられない。
-        cache?.TryGetUnchanged(dir.FullName, dir.LastWriteTimeUtc, out _);
+        cache?.TryGetUnchanged(FilePaths.ToStorable(dir.FullName), dir.LastWriteTimeUtc, out _);
 
         IEnumerable<FileSystemInfo> children;
         try
         {
-            children = dir.EnumerateFileSystemInfos("*", _enumerationOptions);
+            children = EnumerateChildren(dir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -240,6 +258,14 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
 
         foreach (var child in children)
         {
+            // 列挙中にフォルダが変更されると、同じ名前が 2 度返ることがある。2 度目を渡すと「新規」と誤認されて一意制約に違反し、
+            // サブフォルダなら配下も 2 度走査してしまうため、ここで除く。保存時に同じ名前になるものも 1 件にまとめる。
+            if (!seenNames.Add(FilePaths.ToStorable(child.Name)))
+            {
+                _logger.LogInformation("Ignored because the same name was already listed in the folder: {Path}", child.FullName);
+                continue;
+            }
+
             AddEntry(child);
         }
 
@@ -261,6 +287,10 @@ public class FileScanner(ILogger<FileScanner>? logger = null, int maxDegreeOfPar
             }
         }
     }
+
+    /// <summary>フォルダ直下を列挙する。並列走査では複数スレッドから同時に呼ばれる。</summary>
+    protected virtual IEnumerable<FileSystemInfo> EnumerateChildren(DirectoryInfo dir) =>
+        dir.EnumerateFileSystemInfos("*", _enumerationOptions);
 
     /// <summary>
     /// 1 件分のエントリを作る。除外対象なら null。読み取りに失敗した場合は IOException / UnauthorizedAccessException を投げる。
